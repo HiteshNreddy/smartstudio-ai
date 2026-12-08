@@ -11,13 +11,28 @@ import {
   unlinkArtistProfileAction,
   type ArtistActionState,
 } from './actions'
+import ArtistDetailWorkspace, {
+  type ArtistBookingSummary,
+  type ArtistInvoiceSummary,
+  type ArtistProjectSummary,
+} from './artist-detail-workspace'
+import CrmRecommendationsPanel from './crm-recommendations-panel'
 
 type ArtistRow = Database['public']['Tables']['artists']['Row']
 type AccessRequestRow = Database['public']['Tables']['studio_access_requests']['Row']
+type InteractionRow = Database['public']['Tables']['artist_interactions']['Row']
 
 interface ArtistClientViewProps {
   artists: ArtistRow[]
   accessRequests?: AccessRequestRow[]
+  bookings?: ArtistBookingSummary[]
+  projects?: ArtistProjectSummary[]
+  invoices?: ArtistInvoiceSummary[]
+  interactions?: InteractionRow[]
+  interactionsAvailable?: boolean
+  canViewInvoices?: boolean
+  studioName?: string
+  currentUserId?: string
   isConfigured: boolean
   userRole?: UserRole
 }
@@ -25,10 +40,33 @@ interface ArtistClientViewProps {
 export default function ArtistClientView({
   artists,
   accessRequests = [],
+  bookings = [],
+  projects = [],
+  invoices = [],
+  interactions = [],
+  interactionsAvailable = true,
+  canViewInvoices = false,
+  studioName = 'Muzico Studio',
+  currentUserId,
   isConfigured,
   userRole,
 }: ArtistClientViewProps) {
-  const [activeTab, setActiveTab] = useState<'roster' | 'requests'>('roster')
+  const [activeTab, setActiveTab] = useState<'roster' | 'recommendations' | 'requests'>('roster')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'new' | 'inactive'>('all')
+  const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null)
+  const [workspaceInitialTab, setWorkspaceInitialTab] = useState<
+    'insights' | 'follow-up' | 'timeline'
+  >('insights')
+  const [localInteractions, setLocalInteractions] = useState<InteractionRow[]>(interactions)
+  const [syncedInteractionsProp, setSyncedInteractionsProp] =
+    useState<InteractionRow[]>(interactions)
+
+  if (interactions !== syncedInteractionsProp) {
+    setSyncedInteractionsProp(interactions)
+    setLocalInteractions(interactions)
+  }
+
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingArtist, setEditingArtist] = useState<ArtistRow | null>(null)
   const [formState, setFormState] = useState<ArtistActionState>({})
@@ -37,6 +75,31 @@ export default function ArtistClientView({
   const isStaff = userRole === 'owner' || userRole === 'admin' || userRole === 'engineer'
   const isOwnerOrAdmin = userRole === 'owner' || userRole === 'admin'
   const pendingRequests = accessRequests.filter((r) => r.status === 'pending')
+
+  const selectedArtist = selectedArtistId
+    ? artists.find((a) => a.id === selectedArtistId) ?? null
+    : null
+
+  const filteredArtists = artists.filter((artist) => {
+    const matchesStatus =
+      statusFilter === 'all' ? true : (artist.status || 'new') === statusFilter
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return matchesStatus
+    return (
+      matchesStatus &&
+      (artist.name.toLowerCase().includes(q) ||
+        (artist.genre && artist.genre.toLowerCase().includes(q)) ||
+        (artist.email && artist.email.toLowerCase().includes(q)))
+    )
+  })
+
+  const openArtistWorkspace = (
+    artistId: string,
+    tab: 'insights' | 'follow-up' | 'timeline' = 'insights'
+  ) => {
+    setWorkspaceInitialTab(tab)
+    setSelectedArtistId(artistId)
+  }
 
   const openCreateModal = () => {
     setEditingArtist(null)
@@ -80,6 +143,8 @@ export default function ArtistClientView({
       const res = await deleteArtistAction(id)
       if (res.error) {
         alert(res.error)
+      } else if (selectedArtistId === id) {
+        setSelectedArtistId(null)
       }
     })
   }
@@ -104,7 +169,12 @@ export default function ArtistClientView({
   }
 
   const handleUnlinkProfile = (artistId: string, artistName: string) => {
-    if (!confirm(`Unlink client portal account from artist "${artistName}"? The client will no longer have portal access.`)) return
+    if (
+      !confirm(
+        `Unlink client portal account from artist "${artistName}"? The client will no longer have portal access.`
+      )
+    )
+      return
     startTransition(async () => {
       const res = await unlinkArtistProfileAction(artistId)
       if (res.error) {
@@ -116,17 +186,22 @@ export default function ArtistClientView({
   return (
     <div className="animate-fade-in">
       {/* Header */}
-      <div className="mb-8 flex items-center justify-between">
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-text-primary">Artists & CRM</h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold text-text-primary">Artists & CRM</h1>
+            <span className="rounded-full border border-magenta/30 bg-magenta/15 px-2.5 py-0.5 text-[10px] font-semibold text-rose">
+              AI Client Intelligence
+            </span>
+          </div>
           <p className="mt-1 text-sm text-text-secondary">
-            Manage recording artists and client relationships.
+            Manage recording artists, interaction timelines, AI client insights, and personalized follow-ups.
           </p>
         </div>
         {isStaff && isConfigured && (
           <button
             onClick={openCreateModal}
-            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20"
+            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-500 cursor-pointer"
           >
             + Add Artist
           </button>
@@ -141,17 +216,19 @@ export default function ArtistClientView({
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
           <p>
-            Database environment variables are placeholders in <code className="font-mono bg-bg-primary px-1 rounded">.env.local</code>. Database operations will be available once credentials are set.
+            Database environment variables are placeholders in{' '}
+            <code className="font-mono bg-bg-primary px-1 rounded">.env.local</code>. Database
+            operations will be available once credentials are set.
           </p>
         </div>
       )}
 
-      {/* Summary KPI Cards & Tabs */}
-      <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-border-subtle pb-4">
-        <div className="flex gap-2">
+      {/* Summary KPI Cards & Navigation Tabs */}
+      <div className="mb-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-border-subtle pb-4">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setActiveTab('roster')}
-            className={`rounded-lg px-4 py-2 text-xs font-semibold transition-all ${
+            className={`rounded-lg px-4 py-2 text-xs font-semibold transition-all cursor-pointer ${
               activeTab === 'roster'
                 ? 'bg-accent-600/15 text-accent-400 border border-accent-600/30'
                 : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
@@ -160,8 +237,18 @@ export default function ArtistClientView({
             Artist Roster ({artists.length})
           </button>
           <button
+            onClick={() => setActiveTab('recommendations')}
+            className={`rounded-lg px-4 py-2 text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer ${
+              activeTab === 'recommendations'
+                ? 'bg-magenta/15 text-rose border border-magenta/30'
+                : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
+            }`}
+          >
+            <span>AI Recommendations</span>
+          </button>
+          <button
             onClick={() => setActiveTab('requests')}
-            className={`relative rounded-lg px-4 py-2 text-xs font-semibold transition-all flex items-center gap-2 ${
+            className={`relative rounded-lg px-4 py-2 text-xs font-semibold transition-all flex items-center gap-2 cursor-pointer ${
               activeTab === 'requests'
                 ? 'bg-accent-600/15 text-accent-400 border border-accent-600/30'
                 : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
@@ -169,28 +256,54 @@ export default function ArtistClientView({
           >
             Access Requests
             {pendingRequests.length > 0 && (
-              <span className="rounded-full bg-accent-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+              <span className="rounded-full bg-accent-600 px-1.5 py-0.2 text-[10px] font-bold text-bg-primary">
                 {pendingRequests.length}
               </span>
             )}
           </button>
         </div>
 
-        <div className="flex gap-4 text-xs text-text-muted">
-          <span><strong className="text-status-success">{artists.filter((a) => a.status === 'active').length}</strong> Active</span>
-          <span><strong className="text-accent-400">{pendingRequests.length}</strong> Pending Requests</span>
-          <span><strong className="text-text-primary">{artists.filter((a) => a.profile_id).length}</strong> Portal Accounts</span>
+        <div className="flex flex-wrap gap-4 text-xs text-text-muted">
+          <span>
+            <strong className="text-accent-400">
+              {artists.filter((a) => a.status === 'active').length}
+            </strong>{' '}
+            Active
+          </span>
+          <span>
+            <strong className="text-rose">{pendingRequests.length}</strong> Pending Requests
+          </span>
+          <span>
+            <strong className="text-text-primary">
+              {artists.filter((a) => a.profile_id).length}
+            </strong>{' '}
+            Portal Accounts
+          </span>
+          <span>
+            <strong className="text-text-warm">{localInteractions.length}</strong> Interactions
+          </span>
         </div>
       </div>
 
-      {activeTab === 'requests' ? (
-        /* Access Requests List */
+      {/* ── AI CRM RECOMMENDATIONS TAB ─────────────────────────────────────────── */}
+      {activeTab === 'recommendations' && (
+        <CrmRecommendationsPanel
+          studioName={studioName}
+          artistsCount={artists.length}
+          isConfigured={isConfigured}
+          onOpenArtist={(artistId, tab) => openArtistWorkspace(artistId, tab || 'insights')}
+        />
+      )}
+
+      {/* ── ACCESS REQUESTS TAB ────────────────────────────────────────────────── */}
+      {activeTab === 'requests' && (
         <div className="space-y-4">
           {accessRequests.length === 0 ? (
             <div className="glass-card rounded-2xl border border-dashed border-border-default p-12 text-center">
               <h3 className="text-base font-semibold text-text-primary">No Access Requests</h3>
               <p className="mx-auto mt-1 max-w-sm text-xs text-text-muted">
-                When new artists register publicly through the registration portal, their pending access requests will appear here for review and account linking.
+                When new artists register publicly through the registration portal, their pending
+                access requests will appear here for review and account linking.
               </p>
             </div>
           ) : (
@@ -218,12 +331,27 @@ export default function ArtistClientView({
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-muted">
-                      {req.genre && <span>Genre: <strong className="text-text-secondary">{req.genre}</strong></span>}
-                      {req.phone && <span>Phone: <strong className="text-text-secondary">{req.phone}</strong></span>}
-                      <span>Submitted: {new Date(req.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
+                      {req.genre && (
+                        <span>
+                          Genre: <strong className="text-text-secondary">{req.genre}</strong>
+                        </span>
+                      )}
+                      {req.phone && (
+                        <span>
+                          Phone: <strong className="text-text-secondary">{req.phone}</strong>
+                        </span>
+                      )}
+                      <span>
+                        Submitted:{' '}
+                        {new Date(req.created_at).toLocaleDateString('en-IN', {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </span>
                     </div>
                     {req.notes && (
-                      <p className="text-xs text-text-secondary italic mt-1 bg-bg-surface p-2 rounded border border-border-subtle">
+                      <p className="text-xs text-text-secondary italic mt-1 bg-bg-primary p-2 rounded border border-border-subtle">
                         &ldquo;{req.notes}&rdquo;
                       </p>
                     )}
@@ -234,7 +362,7 @@ export default function ArtistClientView({
                       <button
                         onClick={() => handleApproveRequest(req.id)}
                         disabled={isPending}
-                        className="rounded-lg bg-accent-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-700 transition-colors disabled:opacity-50"
+                        className="rounded-lg bg-accent-600 px-3.5 py-1.5 text-xs font-semibold text-bg-primary hover:bg-accent-500 transition-colors disabled:opacity-50 cursor-pointer"
                       >
                         Approve & Create Artist
                       </button>
@@ -248,9 +376,11 @@ export default function ArtistClientView({
                             }
                           }}
                           disabled={isPending}
-                          className="rounded-lg border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-text-secondary focus:border-accent-500 focus:outline-none"
+                          className="rounded-lg border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs text-text-secondary focus:border-accent-500 focus:outline-none"
                         >
-                          <option value="" disabled>Link to Existing Artist...</option>
+                          <option value="" disabled>
+                            Link to Existing Artist...
+                          </option>
                           {artists
                             .filter((a) => !a.profile_id)
                             .map((a) => (
@@ -264,7 +394,7 @@ export default function ArtistClientView({
                       <button
                         onClick={() => handleRejectRequest(req.id)}
                         disabled={isPending}
-                        className="rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-1.5 text-xs font-medium text-status-error hover:bg-status-error/20 transition-colors disabled:opacity-50"
+                        className="rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-1.5 text-xs font-medium text-status-error hover:bg-status-error/20 transition-colors disabled:opacity-50 cursor-pointer"
                       >
                         Decline
                       </button>
@@ -273,7 +403,8 @@ export default function ArtistClientView({
 
                   {req.status !== 'pending' && (
                     <span className="text-xs text-text-muted">
-                      Resolved {req.reviewed_at ? new Date(req.reviewed_at).toLocaleDateString('en-IN') : ''}
+                      Resolved{' '}
+                      {req.reviewed_at ? new Date(req.reviewed_at).toLocaleDateString('en-IN') : ''}
                     </span>
                   )}
                 </div>
@@ -281,135 +412,266 @@ export default function ArtistClientView({
             </div>
           )}
         </div>
-      ) : artists.length === 0 ? (
-        <div className="glass-card rounded-2xl border border-dashed border-border-default p-12 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-600/10 text-accent-400">
-            <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <line x1="19" y1="8" x2="19" y2="14" />
-              <line x1="16" y1="11" x2="22" y2="11" />
-            </svg>
-          </div>
-          <h3 className="text-lg font-semibold text-text-primary">No artists registered yet</h3>
-          <p className="mx-auto mt-1 max-w-sm text-xs text-text-muted">
-            Add recording artists or band contacts to manage studio bookings, project stems, and CRM records.
-          </p>
-          {isStaff && isConfigured && (
-            <button
-              onClick={openCreateModal}
-              className="mt-5 rounded-lg bg-accent-600 px-4 py-2.5 text-xs font-medium text-white transition-all hover:bg-accent-700"
-            >
-              + Add First Artist
-            </button>
-          )}
-        </div>
-      ) : (
-        /* Artist Cards Grid */
-        <div className="stagger-children grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {artists.map((artist) => (
-            <div key={artist.id} className="glass-card glass-card-hover rounded-xl p-5 flex flex-col justify-between">
-              <div>
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-full bg-accent-600/15 text-sm font-bold text-accent-400">
-                      {artist.name
-                        .split(' ')
-                        .map((w) => w[0])
-                        .join('')
-                        .slice(0, 2)
-                        .toUpperCase()}
-                    </div>
-                    <div>
-                      <p className="font-medium text-text-primary">{artist.name}</p>
-                      <p className="text-xs text-text-secondary">{artist.genre || 'General'}</p>
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                        artist.status === 'active'
-                          ? 'bg-status-success/10 text-status-success'
-                          : artist.status === 'new'
-                          ? 'bg-accent-500/10 text-accent-400'
-                          : 'bg-text-muted/10 text-text-muted'
-                      }`}
-                    >
-                      {artist.status || 'new'}
-                    </span>
-                    {artist.profile_id ? (
-                      <span className="rounded-full bg-accent-600/20 border border-accent-600/30 px-2 py-0.5 text-[9px] font-semibold text-accent-400 uppercase tracking-wider">
-                        Portal Linked
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-text-muted">Standard</span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-1.5 text-xs text-text-muted">
-                  {artist.email && (
-                    <div className="flex items-center gap-2">
-                      <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
-                        <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-                        <path d="m22 6-10 7L2 6" />
-                      </svg>
-                      <span className="truncate">{artist.email}</span>
-                    </div>
-                  )}
-                  {artist.phone && (
-                    <div className="flex items-center gap-2">
-                      <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
-                        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                      </svg>
-                      <span>{artist.phone}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {isStaff && isConfigured && (
-                <div className="mt-4 flex items-center justify-between border-t border-border-subtle pt-3">
-                  <div>
-                    {artist.profile_id && isOwnerOrAdmin && (
-                      <button
-                        onClick={() => handleUnlinkProfile(artist.id, artist.name)}
-                        className="text-[11px] text-status-warning hover:text-status-warning/80 underline decoration-dotted transition-colors"
-                      >
-                        Unlink Portal
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => openEditModal(artist)}
-                      className="text-xs text-text-secondary hover:text-text-primary px-2 py-1 rounded transition-colors"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(artist.id, artist.name)}
-                      className="text-xs text-status-error/80 hover:text-status-error px-2 py-1 rounded transition-colors"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
       )}
 
-      {/* Modal Dialog */}
+      {/* ── ARTIST ROSTER TAB ──────────────────────────────────────────────────── */}
+      {activeTab === 'roster' && (
+        <>
+          {artists.length > 0 && (
+            <div className="mb-5 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+              <div className="relative flex-1 max-w-md">
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search artists by name, genre, or email..."
+                  className="w-full rounded-lg border border-border-default bg-bg-secondary px-3.5 py-2 text-xs text-text-primary placeholder-text-muted focus:border-accent-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(['all', 'active', 'new', 'inactive'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setStatusFilter(status)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold capitalize cursor-pointer transition-colors ${
+                      statusFilter === status
+                        ? 'border-accent-600/40 bg-accent-600/15 text-accent-400'
+                        : 'border-border-default bg-bg-secondary text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {artists.length === 0 ? (
+            <div className="glass-card rounded-2xl border border-dashed border-border-default p-12 text-center">
+              <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent-600/10 text-accent-400">
+                <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <line x1="19" y1="8" x2="19" y2="14" />
+                  <line x1="16" y1="11" x2="22" y2="11" />
+                </svg>
+              </div>
+              <h3 className="text-lg font-semibold text-text-primary">No artists registered yet</h3>
+              <p className="mx-auto mt-1 max-w-sm text-xs text-text-muted">
+                Add recording artists or band contacts to unlock AI Insights, Follow-up Generation, and CRM tracking.
+              </p>
+              {isStaff && isConfigured && (
+                <button
+                  onClick={openCreateModal}
+                  className="mt-5 rounded-lg bg-accent-600 px-4 py-2.5 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-500 cursor-pointer"
+                >
+                  + Add First Artist
+                </button>
+              )}
+            </div>
+          ) : filteredArtists.length === 0 ? (
+            <div className="glass-card rounded-xl border border-border-subtle p-8 text-center text-xs text-text-secondary">
+              No artists match your current search or filter.
+            </div>
+          ) : (
+            <div className="stagger-children grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {filteredArtists.map((artist) => {
+                const artistBookingsCount = bookings.filter((b) => b.artist_id === artist.id).length
+                const artistProjectsCount = projects.filter((p) => p.artist_id === artist.id).length
+                const artistInteractionsCount = localInteractions.filter(
+                  (i) => i.artist_id === artist.id
+                ).length
+                const artistUnpaidCount = canViewInvoices
+                  ? invoices.filter((inv) => inv.artist_id === artist.id && inv.status === 'unpaid')
+                      .length
+                  : 0
+
+                return (
+                  <div
+                    key={artist.id}
+                    className="glass-card glass-card-hover rounded-xl p-5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openArtistWorkspace(artist.id, 'insights')}
+                          className="flex items-center gap-3 text-left group cursor-pointer"
+                        >
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent-600/15 text-sm font-bold text-accent-400">
+                            {artist.name
+                              .split(' ')
+                              .map((w) => w[0])
+                              .join('')
+                              .slice(0, 2)
+                              .toUpperCase()}
+                          </div>
+                          <div>
+                            <p className="font-medium text-text-primary group-hover:text-accent-400 transition-colors">
+                              {artist.name}
+                            </p>
+                            <p className="text-xs text-text-secondary">
+                              {artist.genre || 'General'}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              artist.status === 'active'
+                                ? 'bg-status-success/10 text-status-success'
+                                : artist.status === 'new'
+                                ? 'bg-accent-500/10 text-accent-400'
+                                : 'bg-text-muted/10 text-text-muted'
+                            }`}
+                          >
+                            {artist.status || 'new'}
+                          </span>
+                          {artist.profile_id ? (
+                            <span className="rounded-full bg-accent-600/20 border border-accent-600/30 px-2 py-0.5 text-[9px] font-semibold text-accent-400 uppercase tracking-wider">
+                              Portal Linked
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-text-muted">Standard</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-4 space-y-1.5 text-xs text-text-muted">
+                        {artist.email && (
+                          <div className="flex items-center gap-2">
+                            <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
+                              <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
+                              <path d="m22 6-10 7L2 6" />
+                            </svg>
+                            <span className="truncate">{artist.email}</span>
+                          </div>
+                        )}
+                        {artist.phone && (
+                          <div className="flex items-center gap-2">
+                            <svg className="h-3.5 w-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
+                              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                            </svg>
+                            <span>{artist.phone}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Compact CRM Activity Pills */}
+                      <div className="mt-3 flex flex-wrap gap-1.5 text-[10px]">
+                        <span className="rounded bg-bg-primary px-2 py-0.5 border border-border-subtle text-text-secondary">
+                          {artistBookingsCount} Bookings
+                        </span>
+                        <span className="rounded bg-bg-primary px-2 py-0.5 border border-border-subtle text-text-secondary">
+                          {artistProjectsCount} Projects
+                        </span>
+                        <span className="rounded bg-bg-primary px-2 py-0.5 border border-border-subtle text-text-secondary">
+                          {artistInteractionsCount} Notes
+                        </span>
+                        {artistUnpaidCount > 0 && (
+                          <span className="rounded bg-status-error/10 px-2 py-0.5 border border-status-error/30 text-status-error font-semibold">
+                            {artistUnpaidCount} Unpaid
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isStaff && isConfigured && (
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openArtistWorkspace(artist.id, 'insights')}
+                            className="rounded-md bg-accent-600/15 border border-accent-600/30 px-2.5 py-1 text-[11px] font-semibold text-accent-400 hover:bg-accent-600/25 transition-colors cursor-pointer"
+                          >
+                            AI Insights
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openArtistWorkspace(artist.id, 'follow-up')}
+                            className="rounded-md bg-magenta/15 border border-magenta/30 px-2.5 py-1 text-[11px] font-semibold text-rose hover:bg-magenta/25 transition-colors cursor-pointer"
+                          >
+                            Follow-up
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {artist.profile_id && isOwnerOrAdmin && (
+                            <button
+                              onClick={() => handleUnlinkProfile(artist.id, artist.name)}
+                              className="text-[11px] text-status-warning hover:text-status-warning/80 underline decoration-dotted px-1 transition-colors cursor-pointer"
+                            >
+                              Unlink
+                            </button>
+                          )}
+                          <button
+                            onClick={() => openEditModal(artist)}
+                            className="text-xs text-text-secondary hover:text-text-primary px-1.5 py-1 rounded transition-colors cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDelete(artist.id, artist.name)}
+                            className="text-xs text-status-error/80 hover:text-status-error px-1.5 py-1 rounded transition-colors cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Artist Detail & AI Workspace Drawer */}
+      {selectedArtist && (
+        <ArtistDetailWorkspace
+          key={`${selectedArtist.id}-${workspaceInitialTab}`}
+          artist={selectedArtist}
+          studioName={studioName}
+          bookings={bookings.filter((b) => b.artist_id === selectedArtist.id)}
+          projects={projects.filter((p) => p.artist_id === selectedArtist.id)}
+          invoices={
+            canViewInvoices
+              ? invoices.filter((i) => i.artist_id === selectedArtist.id)
+              : []
+          }
+          interactions={localInteractions.filter((i) => i.artist_id === selectedArtist.id)}
+          interactionsAvailable={interactionsAvailable}
+          canViewInvoices={canViewInvoices}
+          isStaff={isStaff}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          currentUserId={currentUserId}
+          userRole={userRole}
+          initialTab={workspaceInitialTab}
+          onClose={() => setSelectedArtistId(null)}
+          onEditArtist={openEditModal}
+          onDeleteArtist={handleDelete}
+          onUnlinkPortal={handleUnlinkProfile}
+          onInteractionsChange={(updatedArtistInteractions) => {
+            setLocalInteractions((prev) => [
+              ...updatedArtistInteractions,
+              ...prev.filter((item) => item.artist_id !== selectedArtist.id),
+            ])
+          }}
+        />
+      )}
+
+      {/* Create / Edit Modal Dialog */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in">
           <div className="glass-card w-full max-w-md rounded-2xl border border-border-default bg-bg-secondary p-6 shadow-2xl">
             <div className="mb-5 flex items-center justify-between">
               <h2 className="text-lg font-bold text-text-primary">
                 {editingArtist ? 'Edit Artist Record' : 'Add New Artist'}
               </h2>
-              <button onClick={closeModal} className="text-text-muted hover:text-text-primary">
+              <button onClick={closeModal} className="text-text-muted hover:text-text-primary cursor-pointer">
                 ✕
               </button>
             </div>
@@ -493,16 +755,18 @@ export default function ArtistClientView({
                 <button
                   type="button"
                   onClick={closeModal}
-                  className="rounded-lg border border-border-default px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
+                  className="rounded-lg border border-border-default px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white hover:bg-accent-700 disabled:opacity-50 flex items-center gap-2"
+                  className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-500 disabled:opacity-50 flex items-center gap-2 cursor-pointer"
                 >
-                  {isPending && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />}
+                  {isPending && (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent" />
+                  )}
                   {editingArtist ? 'Save Changes' : 'Create Artist'}
                 </button>
               </div>

@@ -48,6 +48,14 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith('/forgot-password') ||
     pathname.startsWith('/reset-password')
 
+  // Unauthenticated API requests should receive 401 JSON instead of a login redirect
+  if (!user && pathname.startsWith('/api/')) {
+    return NextResponse.json(
+      { error: 'Unauthorized: Authentication required.' },
+      { status: 401 }
+    )
+  }
+
   // Unauthenticated user attempting to access protected dashboard routes
   if (!user && !isAuthRoute) {
     const url = request.nextUrl.clone()

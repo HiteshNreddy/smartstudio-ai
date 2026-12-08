@@ -16,6 +16,7 @@ export type ProjectStatus =
   | "on-hold";
 export type InvoiceStatus = "unpaid" | "paid" | "refunded" | "cancelled";
 export type AccessRequestStatus = "pending" | "approved" | "rejected" | "revoked";
+export type InteractionType = "call" | "meeting" | "whatsapp" | "email" | "note";
 
 export interface Database {
   public: {
@@ -444,6 +445,42 @@ export interface Database {
           canonical_payload_sha256?: string;
           notes?: string | null;
           created_by?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      artist_interactions: {
+        Row: {
+          id: string;
+          studio_id: string;
+          artist_id: string;
+          interaction_type: InteractionType;
+          notes: string;
+          follow_up_date: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          studio_id: string;
+          artist_id: string;
+          interaction_type: InteractionType;
+          notes: string;
+          follow_up_date?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          studio_id?: string;
+          artist_id?: string;
+          interaction_type?: InteractionType;
+          notes?: string;
+          follow_up_date?: string | null;
+          created_by?: string | null;
           created_at?: string;
           updated_at?: string;
         };
