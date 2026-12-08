@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import type { Database, UserRole, InvoiceStatus } from '@/lib/supabase/database.types'
 import {
   createInvoiceAction,
@@ -49,6 +51,7 @@ export default function InvoiceClientView({
   const [selectedArtistId, setSelectedArtistId] = useState<string>('')
   const [selectedBookingId, setSelectedBookingId] = useState<string>('')
   const [suggestedAmount, setSuggestedAmount] = useState<string>('')
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const [defaultDueDate] = useState(() => {
     const d = new Date()
     d.setDate(d.getDate() + 7)
@@ -120,15 +123,29 @@ export default function InvoiceClientView({
   const handleUpdateStatus = (invoiceId: string, status: InvoiceStatus) => {
     startTransition(async () => {
       const res = await updateInvoiceStatusAction(invoiceId, status)
-      if (res.error) alert(res.error)
+      if (res.error) {
+        toast.error(res.error)
+      } else {
+        toast.success(`Invoice marked ${status}`)
+      }
     })
   }
 
   const handleDelete = (invoiceId: string) => {
-    if (!confirm('Are you sure you want to delete this invoice?')) return
+    setPendingDeleteId(invoiceId)
+  }
+
+  const confirmDeleteInvoice = () => {
+    if (!pendingDeleteId) return
+    const targetId = pendingDeleteId
     startTransition(async () => {
-      const res = await deleteInvoiceAction(invoiceId)
-      if (res.error) alert(res.error)
+      const res = await deleteInvoiceAction(targetId)
+      setPendingDeleteId(null)
+      if (res.error) {
+        toast.error(res.error)
+      } else {
+        toast.success('Invoice deleted')
+      }
     })
   }
 
@@ -145,7 +162,7 @@ export default function InvoiceClientView({
         {canManageBilling && isConfigured && (
           <button
             onClick={openCreateModal}
-            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20"
+            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
           >
             + Create Invoice
           </button>
@@ -229,7 +246,7 @@ export default function InvoiceClientView({
           {canManageBilling && filterStatus === 'all' && (
             <button
               onClick={openCreateModal}
-              className="mt-4 rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white hover:bg-accent-700"
+              className="mt-4 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 cursor-pointer"
             >
               Create Invoice
             </button>
@@ -466,7 +483,7 @@ export default function InvoiceClientView({
                 <button
                   type="submit"
                   disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-medium text-white transition-all hover:bg-accent-700 disabled:opacity-50"
+                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
                 >
                   {isPending ? 'Generating...' : 'Create Invoice'}
                 </button>
@@ -475,6 +492,18 @@ export default function InvoiceClientView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDeleteId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteId(null)
+        }}
+        title="Delete invoice?"
+        description="This permanently deletes this billing record. Historical or paid invoices cannot be recovered."
+        confirmLabel="Delete Invoice"
+        isPending={isPending}
+        onConfirm={confirmDeleteInvoice}
+      />
     </div>
   )
 }

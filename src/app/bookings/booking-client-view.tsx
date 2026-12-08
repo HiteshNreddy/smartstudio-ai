@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import type { Database, UserRole, BookingStatus } from '@/lib/supabase/database.types'
 import {
   createBookingAction,
@@ -40,6 +42,7 @@ export default function BookingClientView({
   const [selectedDuration, setSelectedDuration] = useState<number>(2)
   const [formState, setFormState] = useState<BookingActionState>({})
   const [provisionFeedback, setProvisionFeedback] = useState<{ error?: string; success?: string } | null>(null)
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
 
   const isStaff = userRole === 'owner' || userRole === 'admin' || userRole === 'engineer'
@@ -94,17 +97,27 @@ export default function BookingClientView({
     startTransition(async () => {
       const res = await updateBookingStatusAction(bookingId, status)
       if (res.error) {
-        alert(res.error)
+        toast.error(res.error)
+      } else {
+        toast.success(`Booking marked ${status.replace('_', ' ')}`)
       }
     })
   }
 
   const handleDelete = (bookingId: string) => {
-    if (!confirm('Are you sure you want to cancel and remove this booking?')) return
+    setPendingDeleteId(bookingId)
+  }
+
+  const confirmDeleteBooking = () => {
+    if (!pendingDeleteId) return
+    const targetId = pendingDeleteId
     startTransition(async () => {
-      const res = await deleteBookingAction(bookingId)
+      const res = await deleteBookingAction(targetId)
+      setPendingDeleteId(null)
       if (res.error) {
-        alert(res.error)
+        toast.error(res.error)
+      } else {
+        toast.success('Booking removed from schedule')
       }
     })
   }
@@ -124,7 +137,7 @@ export default function BookingClientView({
         {isStaff && isConfigured && (
           <button
             onClick={openModal}
-            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20"
+            className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
           >
             + New Booking
           </button>
@@ -213,9 +226,9 @@ export default function BookingClientView({
                   type="button"
                   onClick={handleProvisionRooms}
                   disabled={isPending}
-                  className="mt-3 inline-flex items-center gap-2 rounded-lg border border-accent-500/40 bg-accent-600/15 px-3.5 py-2 text-xs font-medium text-accent-300 transition-all hover:bg-accent-600/25 disabled:opacity-50"
+                  className="mt-3 inline-flex items-center gap-2 rounded-lg border border-accent-500/40 bg-accent-600/15 px-3.5 py-2 text-xs font-medium text-accent-300 transition-all hover:bg-accent-600/25 disabled:opacity-50 cursor-pointer"
                 >
-                  {isPending ? 'Provisioning Rooms...' : '⚡ Provision Default Studio Rooms'}
+                  {isPending ? 'Provisioning Rooms...' : 'Provision Default Studio Rooms'}
                 </button>
               ) : (
                 <p className="mt-2 text-[11px] text-text-muted italic">
@@ -227,7 +240,7 @@ export default function BookingClientView({
           {isStaff && isConfigured && (
             <button
               onClick={openModal}
-              className="mt-5 rounded-lg bg-accent-600 px-4 py-2.5 text-xs font-medium text-white transition-all hover:bg-accent-700"
+              className="mt-5 rounded-lg bg-accent-600 px-4 py-2.5 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
             >
               + Create Booking
             </button>
@@ -530,9 +543,9 @@ export default function BookingClientView({
                 <button
                   type="submit"
                   disabled={isPending || artists.length === 0}
-                  className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white hover:bg-accent-700 disabled:opacity-50 flex items-center gap-2"
+                  className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 disabled:opacity-50 flex items-center gap-2 cursor-pointer"
                 >
-                  {isPending && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />}
+                  {isPending && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent" />}
                   Schedule Booking
                 </button>
               </div>
@@ -540,6 +553,18 @@ export default function BookingClientView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDeleteId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteId(null)
+        }}
+        title="Cancel and remove booking?"
+        description="This permanently removes the session booking from the studio schedule."
+        confirmLabel="Remove Booking"
+        isPending={isPending}
+        onConfirm={confirmDeleteBooking}
+      />
     </div>
   )
 }

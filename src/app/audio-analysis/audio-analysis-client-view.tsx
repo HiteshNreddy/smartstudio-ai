@@ -364,7 +364,7 @@ export default function AudioAnalysisClientView({
                 type="button"
                 onClick={() => setShowSaveDialog(!showSaveDialog)}
                 disabled={isSaving}
-                className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-500 transition-colors disabled:opacity-50"
+                className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {isSaving ? 'Saving...' : 'Save to Studio Database'}
               </button>
@@ -427,7 +427,7 @@ export default function AudioAnalysisClientView({
                   type="button"
                   onClick={handleSave}
                   disabled={isSaving || !studioId}
-                  className="rounded-lg bg-accent-600 px-4 py-1 text-xs font-semibold text-white hover:bg-accent-500 disabled:opacity-50"
+                  className="rounded-lg bg-accent-600 px-4 py-1 text-xs font-semibold text-bg-primary hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
                 >
                   {isSaving ? 'Saving...' : 'Confirm Save'}
                 </button>
@@ -457,7 +457,7 @@ export default function AudioAnalysisClientView({
                   onClick={() => setActiveChannelTab('combined')}
                   className={`rounded-md px-3 py-1 font-medium transition-colors ${
                     activeChannelTab === 'combined'
-                      ? 'bg-accent-600 text-white'
+                      ? 'bg-accent-600 text-bg-primary'
                       : 'text-white/60 hover:text-white'
                   }`}
                 >
@@ -468,7 +468,7 @@ export default function AudioAnalysisClientView({
                   onClick={() => setActiveChannelTab('per-channel')}
                   className={`rounded-md px-3 py-1 font-medium transition-colors ${
                     activeChannelTab === 'per-channel'
-                      ? 'bg-accent-600 text-white'
+                      ? 'bg-accent-600 text-bg-primary'
                       : 'text-white/60 hover:text-white'
                   }`}
                 >

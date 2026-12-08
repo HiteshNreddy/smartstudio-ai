@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import type { Database, UserRole } from '@/lib/supabase/database.types'
 import {
   createArtistAction,
@@ -70,6 +72,12 @@ export default function ArtistClientView({
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingArtist, setEditingArtist] = useState<ArtistRow | null>(null)
   const [formState, setFormState] = useState<ArtistActionState>({})
+  const [confirmState, setConfirmState] = useState<{
+    title: string
+    description: string
+    confirmLabel: string
+    onConfirm: () => void
+  } | null>(null)
   const [isPending, startTransition] = useTransition()
 
   const isStaff = userRole === 'owner' || userRole === 'admin' || userRole === 'engineer'
@@ -138,14 +146,25 @@ export default function ArtistClientView({
   }
 
   const handleDelete = (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to remove artist "${name}"?`)) return
-    startTransition(async () => {
-      const res = await deleteArtistAction(id)
-      if (res.error) {
-        alert(res.error)
-      } else if (selectedArtistId === id) {
-        setSelectedArtistId(null)
-      }
+    setConfirmState({
+      title: `Remove artist "${name}"?`,
+      description:
+        'This deletes the artist profile from your studio roster. Any linked history will no longer appear.',
+      confirmLabel: 'Remove Artist',
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await deleteArtistAction(id)
+          setConfirmState(null)
+          if (res.error) {
+            toast.error(res.error)
+          } else {
+            toast.success(`Removed "${name}" from roster`)
+            if (selectedArtistId === id) {
+              setSelectedArtistId(null)
+            }
+          }
+        })
+      },
     })
   }
 
@@ -153,33 +172,49 @@ export default function ArtistClientView({
     startTransition(async () => {
       const res = await approveAccessRequestAction(requestId, targetArtistId)
       if (res.error) {
-        alert(res.error)
+        toast.error(res.error)
+      } else {
+        toast.success('Client access request approved')
       }
     })
   }
 
   const handleRejectRequest = (requestId: string) => {
-    if (!confirm('Are you sure you want to decline this artist access request?')) return
-    startTransition(async () => {
-      const res = await rejectAccessRequestAction(requestId)
-      if (res.error) {
-        alert(res.error)
-      }
+    setConfirmState({
+      title: 'Decline access request?',
+      description: 'The artist will not be granted client portal access for this studio.',
+      confirmLabel: 'Decline Request',
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await rejectAccessRequestAction(requestId)
+          setConfirmState(null)
+          if (res.error) {
+            toast.error(res.error)
+          } else {
+            toast.success('Access request declined')
+          }
+        })
+      },
     })
   }
 
   const handleUnlinkProfile = (artistId: string, artistName: string) => {
-    if (
-      !confirm(
-        `Unlink client portal account from artist "${artistName}"? The client will no longer have portal access.`
-      )
-    )
-      return
-    startTransition(async () => {
-      const res = await unlinkArtistProfileAction(artistId)
-      if (res.error) {
-        alert(res.error)
-      }
+    setConfirmState({
+      title: `Unlink portal for "${artistName}"?`,
+      description:
+        'The client will immediately lose access to their SmartStudio AI portal for this artist profile.',
+      confirmLabel: 'Unlink Portal',
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await unlinkArtistProfileAction(artistId)
+          setConfirmState(null)
+          if (res.error) {
+            toast.error(res.error)
+          } else {
+            toast.success(`Unlinked portal account for "${artistName}"`)
+          }
+        })
+      },
     })
   }
 
@@ -774,6 +809,18 @@ export default function ArtistClientView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmState(null)
+        }}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description ?? ''}
+        confirmLabel={confirmState?.confirmLabel}
+        isPending={isPending}
+        onConfirm={() => confirmState?.onConfirm()}
+      />
     </div>
   )
 }

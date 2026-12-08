@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react'
 import Link from 'next/link'
+import { StudioLogo } from '@/components/shared/studio-logo'
 import type { Database, BookingStatus } from '@/lib/supabase/database.types'
 import { requestSessionAction, type CustomerActionState } from './actions'
 import { signOut } from '@/app/login/actions'
@@ -141,7 +142,7 @@ export default function CustomerClientView({
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
                 <button
                   onClick={() => window.location.reload()}
-                  className="w-full sm:w-auto rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-accent-700 transition-colors"
+                  className="w-full sm:w-auto rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors cursor-pointer"
                 >
                   Refresh Status
                 </button>
@@ -172,7 +173,7 @@ export default function CustomerClientView({
               </p>
               <Link
                 href="/register"
-                className="inline-block rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-accent-700 transition-colors"
+                className="inline-block rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors"
               >
                 Go to Registration
               </Link>
@@ -212,13 +213,7 @@ export default function CustomerClientView({
       <header className="border-b border-border-subtle bg-bg-secondary/80 backdrop-blur-md sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-600">
-              <svg className="h-5 w-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                <circle cx="12" cy="12" r="10" />
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
-              </svg>
-            </div>
+            <StudioLogo size="sm" />
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-bold text-sm text-text-primary">{studioName}</span>
@@ -272,7 +267,7 @@ export default function CustomerClientView({
                 setFormState({})
                 setIsRequestModalOpen(true)
               }}
-              className="w-full sm:w-auto rounded-xl bg-accent-600 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-accent-600/25 transition-all hover:bg-accent-700 hover:scale-[1.02]"
+              className="w-full sm:w-auto rounded-xl bg-accent-600 px-5 py-3 text-sm font-bold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
             >
               + Request Studio Session
             </button>
@@ -346,7 +341,7 @@ export default function CustomerClientView({
                 </p>
                 <button
                   onClick={() => setIsRequestModalOpen(true)}
-                  className="mt-4 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-white hover:bg-accent-700"
+                  className="mt-4 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 cursor-pointer"
                 >
                   Request First Session
                 </button>
@@ -642,7 +637,7 @@ export default function CustomerClientView({
                 <button
                   type="submit"
                   disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-medium text-white transition-all hover:bg-accent-700 disabled:opacity-50"
+                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
                 >
                   {isPending ? 'Submitting...' : 'Submit Session Request'}
                 </button>

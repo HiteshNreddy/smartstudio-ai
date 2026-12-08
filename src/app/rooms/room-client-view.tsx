@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useTransition } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import type { Database, UserRole } from '@/lib/supabase/database.types'
 import {
   createRoomAction,
@@ -26,6 +28,13 @@ export default function RoomClientView({
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingRoom, setEditingRoom] = useState<RoomRow | null>(null)
   const [formState, setFormState] = useState<RoomActionState>({})
+  const [confirmState, setConfirmState] = useState<{
+    title: string
+    description: string
+    confirmLabel: string
+    variant: 'destructive' | 'default'
+    onConfirm: () => void
+  } | null>(null)
   const [isPending, startTransition] = useTransition()
 
   const canManageRooms = userRole === 'owner' || userRole === 'admin'
@@ -67,22 +76,44 @@ export default function RoomClientView({
   }
 
   const handleDelete = (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to remove room "${name}"? Existing bookings may be impacted.`)) return
-    startTransition(async () => {
-      const res = await deleteRoomAction(id)
-      if (res.error) {
-        alert(res.error)
-      }
+    setConfirmState({
+      title: `Remove room "${name}"?`,
+      description:
+        'Removing a studio room may impact existing or historical session bookings tied to this space.',
+      confirmLabel: 'Remove Room',
+      variant: 'destructive',
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await deleteRoomAction(id)
+          setConfirmState(null)
+          if (res.error) {
+            toast.error(res.error)
+          } else {
+            toast.success(`Removed room "${name}"`)
+          }
+        })
+      },
     })
   }
 
   const handleProvisionDefault = () => {
-    if (!confirm('Provision default rooms (Studio A, Studio B, Vocal Booth)?')) return
-    startTransition(async () => {
-      const res = await provisionDefaultRoomsAction()
-      if (res.error) {
-        alert(res.error)
-      }
+    setConfirmState({
+      title: 'Provision default studio rooms?',
+      description:
+        'This adds Studio A, Studio B, and Vocal Booth to your workspace so sessions can be scheduled immediately.',
+      confirmLabel: 'Provision Rooms',
+      variant: 'default',
+      onConfirm: () => {
+        startTransition(async () => {
+          const res = await provisionDefaultRoomsAction()
+          setConfirmState(null)
+          if (res.error) {
+            toast.error(res.error)
+          } else {
+            toast.success('Provisioned Studio A, Studio B, and Vocal Booth')
+          }
+        })
+      },
     })
   }
 
@@ -109,7 +140,7 @@ export default function RoomClientView({
             )}
             <button
               onClick={openCreateModal}
-              className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20"
+              className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
             >
               + Add Room
             </button>
@@ -148,7 +179,7 @@ export default function RoomClientView({
               </button>
               <button
                 onClick={openCreateModal}
-                className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white hover:bg-accent-700"
+                className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 cursor-pointer"
               >
                 Create Room
               </button>
@@ -287,7 +318,7 @@ export default function RoomClientView({
                 <button
                   type="submit"
                   disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-medium text-white transition-all hover:bg-accent-700 disabled:opacity-50"
+                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
                 >
                   {isPending ? 'Saving...' : editingRoom ? 'Update Room' : 'Create Room'}
                 </button>
@@ -296,6 +327,19 @@ export default function RoomClientView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmState(null)
+        }}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description ?? ''}
+        confirmLabel={confirmState?.confirmLabel}
+        variant={confirmState?.variant}
+        isPending={isPending}
+        onConfirm={() => confirmState?.onConfirm()}
+      />
     </div>
   )
 }

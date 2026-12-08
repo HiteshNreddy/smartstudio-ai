@@ -1,6 +1,10 @@
 'use client'
 
 import { useActionState, useState } from 'react'
+import { ArrowRight, CheckCircle, SpinnerGap } from '@phosphor-icons/react'
+import { AuthAlertBanner } from '@/components/auth/auth-form-controls'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { createStudioAction, type CreateStudioState } from './actions'
 
 const initialState: CreateStudioState = {}
@@ -29,17 +33,30 @@ export default function OnboardingForm() {
 
   return (
     <form action={formAction} className="space-y-5">
-      {state.error && (
-        <div className="rounded-lg border border-status-error/30 bg-status-error/10 p-3.5 text-xs text-status-error leading-relaxed">
-          {state.error}
+      {/* Guided Setup Progress */}
+      <div className="grid grid-cols-2 gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 p-2.5 text-[11px]">
+        <div className="flex items-center gap-2 text-status-success">
+          <CheckCircle weight="fill" className="size-4 shrink-0" />
+          <span className="font-medium">01. Account Verified</span>
         </div>
-      )}
+        <div className="flex items-center gap-2 text-accent-400">
+          <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-accent-500 font-mono text-[9px] font-bold">
+            2
+          </span>
+          <span className="font-semibold">02. Studio Workspace</span>
+        </div>
+      </div>
 
-      <div>
-        <label htmlFor="name" className="mb-1.5 block text-xs font-medium text-text-secondary">
+      {state.error && <AuthAlertBanner variant="error" message={state.error} />}
+
+      <div className="space-y-1.5">
+        <label
+          htmlFor="name"
+          className="block text-xs font-medium text-text-secondary"
+        >
           Studio Name <span className="text-status-error">*</span>
         </label>
-        <input
+        <Input
           id="name"
           name="name"
           type="text"
@@ -47,16 +64,18 @@ export default function OnboardingForm() {
           value={name}
           onChange={(e) => handleNameChange(e.target.value)}
           placeholder="e.g. Muzico Studios Bengaluru"
-          className="w-full rounded-lg border border-border-default bg-bg-primary px-3.5 py-2.5 text-sm text-text-primary transition-colors focus:border-accent-600 focus:outline-none focus:ring-1 focus:ring-accent-600/30"
         />
       </div>
 
-      <div>
-        <label htmlFor="slug" className="mb-1.5 block text-xs font-medium text-text-secondary">
+      <div className="space-y-1.5">
+        <label
+          htmlFor="slug"
+          className="block text-xs font-medium text-text-secondary"
+        >
           Studio Slug <span className="text-status-error">*</span>
         </label>
-        <div className="flex items-center rounded-lg border border-border-default bg-bg-primary overflow-hidden focus-within:border-accent-600 focus-within:ring-1 focus-within:ring-accent-600/30">
-          <span className="bg-bg-secondary px-3 py-2.5 text-xs text-text-muted border-r border-border-default">
+        <div className="flex h-9 items-center overflow-hidden rounded-lg border border-border-default bg-bg-surface transition-colors focus-within:border-accent-500 focus-within:ring-2 focus-within:ring-accent-500/20">
+          <span className="flex h-full items-center border-r border-border-default bg-bg-secondary px-3 font-mono text-[11px] text-text-muted">
             smartstudio.ai/
           </span>
           <input
@@ -67,29 +86,33 @@ export default function OnboardingForm() {
             value={slug}
             onChange={(e) => handleSlugChange(e.target.value)}
             placeholder="muzico-studios"
-            className="flex-1 bg-transparent px-3 py-2.5 text-sm text-text-primary focus:outline-none"
+            className="h-full flex-1 bg-transparent px-3 font-mono text-xs text-text-primary placeholder:text-text-muted focus:outline-none"
           />
         </div>
-        <p className="mt-1 text-[11px] text-text-muted">
-          3+ chars, lowercase letters, numbers, and hyphens. Used for tenant identification.
+        <p className="font-mono text-[11px] text-text-muted">
+          3+ lowercase letters, numbers, or hyphens for tenant identification.
         </p>
       </div>
 
       <div className="pt-2">
-        <button
+        <Button
           type="submit"
+          size="lg"
           disabled={isPending || !name.trim()}
-          className="w-full rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20 disabled:cursor-not-allowed disabled:opacity-50 flex items-center justify-center gap-2"
+          className="w-full"
         >
           {isPending ? (
             <>
-              <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
-              Creating Studio...
+              <SpinnerGap weight="bold" className="size-4 animate-spin" />
+              <span>Creating Studio...</span>
             </>
           ) : (
-            'Create Studio & Enter Dashboard'
+            <>
+              <span>Create Studio &amp; Enter Dashboard</span>
+              <ArrowRight weight="bold" className="size-4" />
+            </>
           )}
-        </button>
+        </Button>
       </div>
     </form>
   )

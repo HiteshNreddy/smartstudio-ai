@@ -1,6 +1,8 @@
 'use client'
 
 import { useRef, useState, useTransition } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import type { Database, InteractionType, UserRole } from '@/lib/supabase/database.types'
 import {
   VALID_FOLLOW_UP_CHANNELS,
@@ -175,6 +177,7 @@ export default function ArtistDetailWorkspace({
   const [interactionNotes, setInteractionNotes] = useState('')
   const [followUpDate, setFollowUpDate] = useState('')
   const [interactionError, setInteractionError] = useState<string | null>(null)
+  const [pendingDeleteInteractionId, setPendingDeleteInteractionId] = useState<string | null>(null)
   const [interactionSuccess, setInteractionSuccess] = useState<string | null>(null)
   const [editingInteractionId, setEditingInteractionId] = useState<string | null>(null)
   const [editType, setEditType] = useState<InteractionType>('note')
@@ -354,15 +357,23 @@ export default function ArtistDetailWorkspace({
   }
 
   const handleDeleteInteraction = (id: string) => {
-    if (!confirm('Remove this interaction entry from the artist timeline?')) return
+    setPendingDeleteInteractionId(id)
+  }
+
+  const confirmDeleteInteraction = () => {
+    if (!pendingDeleteInteractionId) return
+    const targetId = pendingDeleteInteractionId
     setInteractionError(null)
     startTransition(async () => {
-      const res = await deleteArtistInteractionAction(id)
+      const res = await deleteArtistInteractionAction(targetId)
+      setPendingDeleteInteractionId(null)
       if (res.error) {
         setInteractionError(res.error)
+        toast.error(res.error)
         return
       }
-      onInteractionsChange(interactions.filter((item) => item.id !== id))
+      onInteractionsChange(interactions.filter((item) => item.id !== targetId))
+      toast.success('Interaction entry removed')
     })
   }
 
@@ -1243,6 +1254,18 @@ export default function ArtistDetailWorkspace({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingDeleteInteractionId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteInteractionId(null)
+        }}
+        title="Remove timeline interaction?"
+        description="This deletes the logged interaction entry from the artist timeline."
+        confirmLabel="Remove Entry"
+        isPending={isMutating}
+        onConfirm={confirmDeleteInteraction}
+      />
     </div>
   )
 }

@@ -71,7 +71,7 @@ export default function AnalyticsClientView({ data, isConfigured }: AnalyticsCli
               onClick={() => handleRangeChange(pill.id)}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
                 currentRange === pill.id
-                  ? 'bg-accent-600 text-white shadow-sm'
+                  ? 'bg-accent-600 text-bg-primary shadow-sm'
                   : 'text-text-secondary hover:text-text-primary'
               }`}
             >

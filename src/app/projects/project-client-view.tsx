@@ -216,7 +216,7 @@ export default function ProjectClientView({
         {isStaff && isConfigured && (
           <button
             onClick={openCreateModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-medium text-white transition-all hover:bg-accent-700 hover:shadow-lg hover:shadow-accent-600/20"
+            className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
           >
             <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -313,7 +313,7 @@ export default function ProjectClientView({
               <div className="mt-5">
                 <button
                   onClick={openCreateModal}
-                  className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-4 py-2 text-xs font-medium text-white transition-all hover:bg-accent-700"
+                  className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
                 >
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -676,7 +676,7 @@ export default function ProjectClientView({
                 <button
                   type="submit"
                   disabled={isPending || artists.length === 0}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-medium text-white transition-all hover:bg-accent-700 disabled:opacity-50"
+                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
                 >
                   {isPending
                     ? 'Saving...'
@@ -774,7 +774,7 @@ export default function ProjectClientView({
                         <a
                           href={item.url}
                           download={item.name}
-                          className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-700 transition-colors inline-flex items-center gap-1.5"
+                          className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors inline-flex items-center gap-1.5"
                         >
                           <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -890,7 +890,7 @@ export default function ProjectClientView({
                       })
                       setNewDeliverableName('')
                     }}
-                    className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-700 transition-colors"
+                    className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors cursor-pointer"
                   >
                     Add File Entry
                   </button>
