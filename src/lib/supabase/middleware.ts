@@ -43,9 +43,18 @@ export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname
   const isAuthRoute =
     pathname.startsWith('/login') ||
+    pathname.startsWith('/register') ||
     pathname.startsWith('/auth') ||
     pathname.startsWith('/forgot-password') ||
     pathname.startsWith('/reset-password')
+
+  // Unauthenticated API requests should receive 401 JSON instead of a login redirect
+  if (!user && pathname.startsWith('/api/')) {
+    return NextResponse.json(
+      { error: 'Unauthorized: Authentication required.' },
+      { status: 401 }
+    )
+  }
 
   // Unauthenticated user attempting to access protected dashboard routes
   if (!user && !isAuthRoute) {
@@ -61,7 +70,7 @@ export async function updateSession(request: NextRequest) {
 
   // Authenticated user attempting to access login or forgot-password page
   // (Do not redirect /reset-password because recovery session lands there to set a new password)
-  if (user && (pathname.startsWith('/login') || pathname.startsWith('/forgot-password'))) {
+  if (user && (pathname.startsWith('/login') || pathname.startsWith('/register') || pathname.startsWith('/forgot-password'))) {
     const url = request.nextUrl.clone()
     url.pathname = '/'
     const redirectResponse = NextResponse.redirect(url)
