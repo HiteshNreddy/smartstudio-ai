@@ -2,17 +2,72 @@
 
 import { useState, useTransition } from 'react'
 import Link from 'next/link'
+import { toast } from 'sonner'
+import {
+  ArrowLeft,
+  CalendarBlank,
+  Clock,
+  DownloadSimple,
+  MusicNotes,
+  Play,
+  Plus,
+  Printer,
+  Receipt,
+  SignOut,
+  SpinnerGap,
+  X,
+  XCircle,
+} from '@phosphor-icons/react'
+import { formatFileSize } from '@/lib/audio/analysis'
+import { getDeliverableSignedUrlAction } from '@/app/projects/actions'
+import { getAudioAnalysisSignedUrlAction } from '@/app/audio-analysis/actions'
+import { EmptyState } from '@/components/shared/empty-state'
+import { KPICard } from '@/components/shared/kpi-card'
+import { StaggerItem, StaggerList } from '@/components/shared/motion'
+import { StatusBadge } from '@/components/shared/status-badge'
 import { StudioLogo } from '@/components/shared/studio-logo'
-import type { Database, BookingStatus } from '@/lib/supabase/database.types'
-import { requestSessionAction, type CustomerActionState } from './actions'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input, Textarea } from '@/components/ui/input'
+import { FieldLabel, FormSelect } from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { CustomerAccessState } from '@/lib/auth/workspace-routing'
+import type { Database } from '@/lib/supabase/database.types'
 import { signOut } from '@/app/login/actions'
+import {
+  cancelCustomerBookingAction,
+  requestSessionAction,
+  type CustomerActionState,
+} from './actions'
+import { computeInvoiceBalance } from '@/lib/billing/invoice-state'
+import { DEFAULT_STUDIO_TIMEZONE, formatUtcIsoInStudioZone } from '@/lib/bookings/schedule'
 
 type BookingRow = Database['public']['Tables']['bookings']['Row']
 type ProjectRow = Database['public']['Tables']['projects']['Row']
 type InvoiceRow = Database['public']['Tables']['invoices']['Row']
+type PaymentRow = Database['public']['Tables']['payments']['Row']
 type RoomRow = Database['public']['Tables']['rooms']['Row']
 type ArtistRow = Database['public']['Tables']['artists']['Row']
 type AccessRequestRow = Database['public']['Tables']['studio_access_requests']['Row']
+type DeliverableRow = Database['public']['Tables']['project_deliverables']['Row']
+type AudioAnalysisRow = Database['public']['Tables']['audio_analyses']['Row']
 
 interface BookingWithRoom extends BookingRow {
   rooms?: { name: string; hourly_rate: number | null } | null
@@ -20,23 +75,20 @@ interface BookingWithRoom extends BookingRow {
 
 interface CustomerClientViewProps {
   artist: ArtistRow | null
-  accessState?: 'approved' | 'pending' | 'rejected' | 'none'
+  accessState?: CustomerAccessState
   accessRequest?: AccessRequestRow | null
   bookings: BookingWithRoom[]
   projects: ProjectRow[]
   invoices: InvoiceRow[]
+  payments?: PaymentRow[]
   rooms: RoomRow[]
+  deliverables?: DeliverableRow[]
+  audioAnalyses?: AudioAnalysisRow[]
   studioName: string
+  studioTimezone?: string
+  razorpayConfigured?: boolean
   userEmail: string
   isStaff: boolean
-}
-
-const BOOKING_STATUS_STYLES: Record<BookingStatus, { label: string; className: string }> = {
-  pending: { label: 'Pending Approval', className: 'bg-status-warning/15 text-status-warning border-status-warning/30' },
-  confirmed: { label: 'Confirmed', className: 'bg-status-success/15 text-status-success border-status-success/30' },
-  in_progress: { label: 'In Session', className: 'bg-accent-600/15 text-accent-400 border-accent-600/30' },
-  completed: { label: 'Completed', className: 'bg-status-info/15 text-status-info border-status-info/30' },
-  cancelled: { label: 'Cancelled', className: 'bg-status-error/15 text-status-error border-status-error/30' },
 }
 
 export default function CustomerClientView({
@@ -46,606 +98,989 @@ export default function CustomerClientView({
   bookings,
   projects,
   invoices,
+  payments = [],
   rooms,
+  deliverables = [],
+  audioAnalyses = [],
   studioName,
+  studioTimezone = DEFAULT_STUDIO_TIMEZONE,
+  razorpayConfigured = false,
   userEmail,
   isStaff,
 }: CustomerClientViewProps) {
   const [activeTab, setActiveTab] = useState<'sessions' | 'projects' | 'invoices'>('sessions')
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false)
+  const [receiptInvoice, setReceiptInvoice] = useState<InvoiceRow | null>(null)
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null)
   const [formState, setFormState] = useState<CustomerActionState>({})
+  const [loadingFileId, setLoadingFileId] = useState<string | null>(null)
+  const [previewAudio, setPreviewAudio] = useState<{
+    id: string
+    name: string
+    url: string
+  } | null>(null)
   const [defaultSessionDate] = useState(() => {
     const d = new Date()
     d.setDate(d.getDate() + 1)
     return d.toISOString().split('T')[0]
   })
+  const [nowMs] = useState(() => Date.now())
   const [isPending, startTransition] = useTransition()
 
-  // If client access is pending or rejected, render state message without studio data
+  // Client access verification gate
   if (accessState !== 'approved') {
     return (
-      <div className="min-h-screen bg-bg-primary text-text-primary pb-16">
-        <header className="border-b border-border-subtle bg-bg-secondary/80 backdrop-blur-md sticky top-0 z-30">
-          <div className="max-w-4xl mx-auto px-6 h-16 flex items-center justify-between">
+      <div className="min-h-screen bg-bg-primary pb-16 text-text-primary">
+        <header className="sticky top-0 z-30 border-b border-border-subtle bg-bg-secondary/85 backdrop-blur-md">
+          <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-4 sm:px-6">
             <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-600">
-                <svg className="h-5 w-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <circle cx="12" cy="12" r="10" />
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
-                </svg>
-              </div>
+              <StudioLogo size="sm" />
               <div>
-                <span className="font-bold text-sm text-text-primary">{studioName}</span>
-                <p className="text-[11px] text-text-tertiary">Client Portal Access Verification</p>
+                <p className="text-sm font-semibold text-text-primary">{studioName}</p>
+                <p className="text-[11px] text-text-tertiary">Client Portal Verification</p>
               </div>
             </div>
 
             <form action={signOut}>
-              <button
-                type="submit"
-                className="rounded-lg border border-border-default bg-bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
-              >
+              <Button type="submit" variant="outline" size="sm">
+                <SignOut className="size-3.5" />
                 Sign Out
-              </button>
+              </Button>
             </form>
           </div>
         </header>
 
-        <main className="max-w-2xl mx-auto px-6 pt-16 animate-fade-in">
+        <main className="mx-auto max-w-2xl px-4 pt-12 sm:px-6 sm:pt-16">
           {accessState === 'pending' ? (
-            <div className="glass-card rounded-2xl p-8 border border-accent-600/30 text-center space-y-6">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-600/15 text-accent-400">
-                <svg className="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <circle cx="12" cy="12" r="10" />
-                  <polyline points="12 6 12 12 16 14" />
-                </svg>
-              </div>
-
-              <div>
-                <span className="rounded-full bg-status-warning/15 text-status-warning border border-status-warning/30 px-3 py-1 text-xs font-semibold uppercase tracking-wider">
-                  Registration Under Review
-                </span>
-                <h1 className="text-xl font-bold text-text-primary mt-3">
-                  Account Pending Studio Approval
-                </h1>
-                <p className="mt-2 text-sm text-text-secondary max-w-md mx-auto">
-                  Thank you for registering with {studioName}. To protect artist privacy, master recordings, and studio scheduling, client registrations are verified by studio management.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-border-subtle bg-bg-surface/50 p-4 text-left text-xs space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-text-muted">Account Email:</span>
-                  <span className="font-mono text-text-primary">{userEmail}</span>
+            <Card className="border-accent-500/30 text-center">
+              <CardContent className="space-y-6 p-8">
+                <div className="mx-auto flex size-14 items-center justify-center rounded-xl border border-accent-500/30 bg-accent-500/10 text-accent-400">
+                  <Clock weight="duotone" className="size-7" />
                 </div>
-                {accessRequest?.requested_artist_name && (
-                  <div className="flex justify-between">
-                    <span className="text-text-muted">Artist / Band Name:</span>
-                    <span className="font-semibold text-text-primary">{accessRequest.requested_artist_name}</span>
-                  </div>
-                )}
-                {accessRequest?.genre && (
-                  <div className="flex justify-between">
-                    <span className="text-text-muted">Genre:</span>
-                    <span className="text-text-secondary">{accessRequest.genre}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-text-muted">Submitted At:</span>
-                  <span className="text-text-secondary">
-                    {accessRequest?.created_at ? new Date(accessRequest.created_at).toLocaleString('en-IN') : 'Recently'}
-                  </span>
-                </div>
-              </div>
 
-              <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
-                <button
-                  onClick={() => window.location.reload()}
-                  className="w-full sm:w-auto rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors cursor-pointer"
-                >
-                  Refresh Status
-                </button>
-              </div>
-            </div>
+                <div>
+                  <Badge variant="warning" className="uppercase tracking-wider">
+                    Registration Under Review
+                  </Badge>
+                  <h1 className="mt-3 text-xl font-bold text-text-primary">
+                    Account Pending Studio Approval
+                  </h1>
+                  <p className="mx-auto mt-2 max-w-md text-sm text-text-secondary">
+                    Thank you for registering with {studioName}. Studio management verifies artist
+                    accounts before granting access to private stems and schedules.
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-border-subtle bg-bg-surface/60 p-4 text-left text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-text-muted">Account Email</span>
+                    <span className="font-mono text-text-primary">{userEmail}</span>
+                  </div>
+                  {accessRequest?.requested_artist_name && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-text-muted">Artist / Band</span>
+                      <span className="font-semibold text-text-primary">
+                        {accessRequest.requested_artist_name}
+                      </span>
+                    </div>
+                  )}
+                  {accessRequest?.genre && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-text-muted">Genre</span>
+                      <span className="text-text-secondary">{accessRequest.genre}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-2">
+                    <span className="text-text-muted">Submitted At</span>
+                    <span className="font-mono text-text-secondary">
+                      {accessRequest?.created_at
+                        ? new Date(accessRequest.created_at).toLocaleString('en-IN')
+                        : 'Recently'}
+                    </span>
+                  </div>
+                </div>
+
+                <Button type="button" onClick={() => window.location.reload()}>
+                  Refresh Approval Status
+                </Button>
+              </CardContent>
+            </Card>
+          ) : accessState === 'revoked' ? (
+            <Card className="border-status-warning/30 text-center">
+              <CardContent className="space-y-5 p-8">
+                <div className="mx-auto flex size-14 items-center justify-center rounded-xl border border-status-warning/30 bg-status-warning/10 text-status-warning">
+                  <XCircle weight="duotone" className="size-7" />
+                </div>
+                <div>
+                  <Badge variant="warning" className="uppercase tracking-wider">
+                    Access Revoked
+                  </Badge>
+                  <h1 className="mt-3 text-xl font-bold text-text-primary">
+                    Portal Access Has Been Revoked
+                  </h1>
+                  <p className="mx-auto mt-2 max-w-md text-sm text-text-secondary">
+                    Your artist portal link for {studioName} has been unlinked or revoked by studio
+                    management. Please contact the studio team to restore access.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
           ) : accessState === 'rejected' ? (
-            <div className="glass-card rounded-2xl p-8 border border-status-error/30 text-center space-y-6">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-status-error/15 text-status-error">
-                <svg className="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="15" y1="9" x2="9" y2="15" />
-                  <line x1="9" y1="9" x2="15" y2="15" />
-                </svg>
-              </div>
-
-              <div>
-                <h1 className="text-xl font-bold text-text-primary">Access Request Declined</h1>
-                <p className="mt-2 text-sm text-text-secondary max-w-md mx-auto">
-                  Your access request for {studioName} was not approved. Please contact studio staff or management directly if you believe this was an error.
-                </p>
-              </div>
-            </div>
+            <Card className="border-status-error/30 text-center">
+              <CardContent className="space-y-5 p-8">
+                <div className="mx-auto flex size-14 items-center justify-center rounded-xl border border-status-error/30 bg-status-error/10 text-status-error">
+                  <XCircle weight="duotone" className="size-7" />
+                </div>
+                <div>
+                  <h1 className="text-xl font-bold text-text-primary">Access Request Declined</h1>
+                  <p className="mx-auto mt-2 max-w-md text-sm text-text-secondary">
+                    Your access request for {studioName} was not approved. Please contact studio
+                    management directly if you believe this was in error.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
           ) : (
-            <div className="glass-card rounded-2xl p-8 border border-border-default text-center space-y-6">
-              <h1 className="text-xl font-bold text-text-primary">No Active Access Request</h1>
-              <p className="text-sm text-text-secondary max-w-md mx-auto">
-                No verified artist profile or pending registration was found for your account. Please register through the registration page.
-              </p>
-              <Link
-                href="/register"
-                className="inline-block rounded-lg bg-accent-600 px-5 py-2.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors"
-              >
-                Go to Registration
-              </Link>
-            </div>
+            <Card className="text-center">
+              <CardContent className="space-y-5 p-8">
+                <h1 className="text-xl font-bold text-text-primary">No Active Access Request</h1>
+                <p className="mx-auto max-w-md text-sm text-text-secondary">
+                  No verified artist profile or pending registration was found for your account.
+                </p>
+                <Link
+                  href="/register"
+                  className="inline-flex h-9 items-center justify-center rounded-lg bg-accent-600 px-4 text-xs font-semibold text-bg-primary transition-colors hover:bg-accent-300"
+                >
+                  Go to Registration
+                </Link>
+              </CardContent>
+            </Card>
           )}
         </main>
       </div>
     )
   }
 
-  // Metrics
   const upcomingSessionsCount = bookings.filter(
     (b) => b.status === 'confirmed' || b.status === 'pending'
   ).length
-
   const activeProjectsCount = projects.filter((p) => p.status !== 'delivered').length
-
   const totalDueInr = invoices
-    .filter((inv) => inv.status === 'unpaid')
-    .reduce((acc, inv) => acc + Number(inv.amount), 0)
+    .filter((inv) => inv.status === 'unpaid' || inv.status === 'partially_paid')
+    .reduce(
+      (acc, inv) =>
+        acc +
+        computeInvoiceBalance(Number(inv.amount), Number(inv.amount_paid || 0)).remaining,
+      0
+    )
 
   const handleRequestSubmit = (formData: FormData) => {
     startTransition(async () => {
       const res = await requestSessionAction({}, formData)
       if (res.error) {
         setFormState(res)
+        toast.error(res.error)
       } else {
         setIsRequestModalOpen(false)
         setFormState({})
+        toast.success('Session request submitted for studio confirmation')
       }
     })
   }
 
+  const handleCancelBooking = (bookingId: string) => {
+    startTransition(async () => {
+      const res = await cancelCustomerBookingAction(bookingId)
+      if (res.error) {
+        toast.error(res.error)
+      } else {
+        toast.success('Booking request cancelled')
+      }
+    })
+  }
+
+  const handlePayOnline = async (inv: InvoiceRow) => {
+    setPayingInvoiceId(inv.id)
+    try {
+      const orderRes = await fetch('/api/payments/razorpay/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceId: inv.id }),
+      })
+      const orderData = (await orderRes.json()) as {
+        error?: string
+        orderId?: string
+        amountPaise?: number
+        amountInr?: number
+        currency?: string
+        keyId?: string
+      }
+
+      if (!orderRes.ok || !orderData.orderId || !orderData.keyId) {
+        toast.error(orderData.error || 'Unable to initialize Razorpay order.')
+        return
+      }
+
+      const loadRazorpay = (): Promise<boolean> =>
+        new Promise((resolve) => {
+          const w = window as unknown as { Razorpay?: unknown }
+          if (w.Razorpay) {
+            resolve(true)
+            return
+          }
+          const script = document.createElement('script')
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js'
+          script.onload = () => resolve(true)
+          script.onerror = () => resolve(false)
+          document.body.appendChild(script)
+        })
+
+      const loaded = await loadRazorpay()
+      const w = window as unknown as {
+        Razorpay?: new (opts: Record<string, unknown>) => { open: () => void }
+      }
+      if (!loaded || !w.Razorpay) {
+        toast.error('Unable to load Razorpay Checkout script.')
+        return
+      }
+
+      const rz = new w.Razorpay({
+        key: orderData.keyId,
+        amount: orderData.amountPaise,
+        currency: orderData.currency || 'INR',
+        name: studioName,
+        description: `Invoice INV-${inv.id.slice(0, 8).toUpperCase()}`,
+        order_id: orderData.orderId,
+        handler: async (response: {
+          razorpay_order_id: string
+          razorpay_payment_id: string
+          razorpay_signature: string
+        }) => {
+          const verifyRes = await fetch('/api/payments/razorpay/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              invoiceId: inv.id,
+              amount: orderData.amountInr,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            }),
+          })
+          const verifyData = (await verifyRes.json()) as { error?: string }
+          if (!verifyRes.ok) {
+            toast.error(verifyData.error || 'Payment verification failed.')
+          } else {
+            toast.success('Payment verified and recorded!')
+            window.location.reload()
+          }
+        },
+      })
+      rz.open()
+    } catch {
+      toast.error('Failed to initiate online payment.')
+    } finally {
+      setPayingInvoiceId(null)
+    }
+  }
+
   return (
-    <div className="min-h-screen bg-bg-primary text-text-primary pb-16">
-      {/* Top Navigation Bar */}
-      <header className="border-b border-border-subtle bg-bg-secondary/80 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen bg-bg-primary pb-16 text-text-primary">
+      {/* Client Portal Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-border-subtle bg-bg-secondary/85 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
             <StudioLogo size="sm" />
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-text-primary">{studioName}</span>
-                <span className="rounded-full bg-accent-600/20 border border-accent-600/30 px-2 py-0.5 text-[10px] font-semibold text-accent-400 uppercase tracking-wider">
-                  Artist Portal
+                <span className="truncate text-sm font-semibold text-text-primary">
+                  {studioName}
                 </span>
+                <Badge variant="gold" className="text-[10px]">
+                  Artist Portal
+                </Badge>
               </div>
-              <p className="text-[11px] text-text-tertiary">Client Self-Service & Session Tracking</p>
+              <p className="hidden text-[11px] text-text-tertiary sm:block">
+                Client Self-Service & Session Tracking
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex shrink-0 items-center gap-3">
             {isStaff && (
               <Link
                 href="/"
-                className="text-xs font-semibold text-accent-400 hover:text-accent-300"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-accent-400 hover:text-accent-300"
               >
-                ← Studio Dashboard
+                <ArrowLeft className="size-3.5" />
+                Studio Console
               </Link>
             )}
             <form action={signOut}>
-              <button
-                type="submit"
-                className="rounded-lg border border-border-default bg-bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary transition-colors"
-              >
+              <Button type="submit" variant="outline" size="sm">
+                <SignOut className="size-3.5" />
                 Sign Out
-              </button>
+              </Button>
             </form>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-6 pt-8 space-y-8 animate-fade-in">
-        {/* Welcome Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 glass-card rounded-2xl p-6">
-          <div>
-            <span className="text-xs font-semibold text-accent-400 uppercase tracking-widest">
-              Welcome back
-            </span>
-            <h1 className="text-2xl font-black text-text-primary mt-1">
-              {artist?.name || userEmail.split('@')[0]}
-            </h1>
-            <p className="text-xs text-text-muted mt-1">
-              {artist?.genre ? `Genre: ${artist.genre}` : 'Recording Artist'} • Registered with {studioName}
-            </p>
-          </div>
+      <main className="mx-auto max-w-6xl space-y-6 px-4 pt-8 sm:px-6">
+        {/* Welcome Banner */}
+        <Card>
+          <CardContent className="flex flex-col justify-between gap-4 p-6 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-accent-400">
+                Welcome Back
+              </p>
+              <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-primary">
+                {artist?.name || userEmail.split('@')[0]}
+              </h1>
+              <p className="mt-1 text-xs text-text-secondary">
+                {artist?.genre ? `${artist.genre} · ` : ''}Registered Artist with {studioName}
+              </p>
+            </div>
 
-          <div>
-            <button
+            <Button
+              type="button"
               onClick={() => {
                 setFormState({})
                 setIsRequestModalOpen(true)
               }}
-              className="w-full sm:w-auto rounded-xl bg-accent-600 px-5 py-3 text-sm font-bold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
             >
-              + Request Studio Session
-            </button>
-          </div>
-        </div>
+              <Plus weight="bold" className="size-4" />
+              Request Studio Session
+            </Button>
+          </CardContent>
+        </Card>
 
-        {/* Metric Cards */}
+        {/* Client Portal KPIs */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="glass-card rounded-xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-              Scheduled Sessions
-            </p>
-            <p className="mt-2 text-2xl font-extrabold text-accent-400">
-              {upcomingSessionsCount}
-            </p>
-            <p className="mt-1 text-xs text-text-muted">Confirmed or awaiting studio approval</p>
-          </div>
-
-          <div className="glass-card rounded-xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-              Active Production Projects
-            </p>
-            <p className="mt-2 text-2xl font-extrabold text-text-primary">
-              {activeProjectsCount}
-            </p>
-            <p className="mt-1 text-xs text-text-muted">In tracking, mixing or mastering</p>
-          </div>
-
-          <div className="glass-card rounded-xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-              Pending Invoice Balance
-            </p>
-            <p className="mt-2 text-2xl font-extrabold text-status-warning">
-              ₹{totalDueInr.toLocaleString('en-IN')}
-            </p>
-            <p className="mt-1 text-xs text-text-muted">
-              {totalDueInr === 0 ? 'All invoices settled' : 'Unpaid session billings'}
-            </p>
-          </div>
+          <KPICard
+            label="Scheduled Sessions"
+            value={upcomingSessionsCount}
+            iconName="calendar"
+            accent="gold"
+            subtitle="Confirmed or awaiting studio confirmation"
+          />
+          <KPICard
+            label="Active Projects"
+            value={activeProjectsCount}
+            iconName="projects"
+            subtitle="Tracking, mixing, or mastering stages"
+          />
+          <KPICard
+            label="Pending Balance"
+            value={totalDueInr}
+            prefix="₹"
+            iconName="currency"
+            accent={totalDueInr > 0 ? 'magenta' : 'success'}
+            subtitle={totalDueInr === 0 ? 'All invoices settled' : 'Unpaid studio statements'}
+          />
         </div>
 
-        {/* Section Navigation Tabs */}
-        <div className="flex gap-2 border-b border-border-subtle pb-3">
-          {[
-            { id: 'sessions' as const, label: `My Sessions (${bookings.length})` },
-            { id: 'projects' as const, label: `My Projects (${projects.length})` },
-            { id: 'invoices' as const, label: `My Invoices (${invoices.length})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`rounded-lg px-4 py-2 text-xs font-semibold transition-all ${
-                activeTab === tab.id
-                  ? 'bg-accent-600/15 text-accent-400 border border-accent-600/30'
-                  : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {/* Client Workspace Tabs */}
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as 'sessions' | 'projects' | 'invoices')}
+        >
+          <TabsList>
+            <TabsTrigger value="sessions" className="gap-1.5">
+              <CalendarBlank className="size-3.5" />
+              My Sessions ({bookings.length})
+            </TabsTrigger>
+            <TabsTrigger value="projects" className="gap-1.5">
+              <MusicNotes className="size-3.5" />
+              My Projects ({projects.length})
+            </TabsTrigger>
+            <TabsTrigger value="invoices" className="gap-1.5">
+              <Receipt className="size-3.5" />
+              My Invoices ({invoices.length})
+            </TabsTrigger>
+          </TabsList>
 
-        {/* Tab Content: Sessions */}
-        {activeTab === 'sessions' && (
-          <div className="space-y-4">
+          {/* Sessions Tab */}
+          <TabsContent value="sessions" className="mt-4">
             {bookings.length === 0 ? (
-              <div className="glass-card rounded-xl p-12 text-center">
-                <p className="text-sm font-semibold text-text-primary">No Studio Sessions Booked Yet</p>
-                <p className="mt-1 text-xs text-text-muted">
-                  Ready to record? Request a session in one of our acoustic spaces.
-                </p>
-                <button
-                  onClick={() => setIsRequestModalOpen(true)}
-                  className="mt-4 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 cursor-pointer"
-                >
-                  Request First Session
-                </button>
-              </div>
+              <EmptyState
+                icon={<CalendarBlank weight="duotone" className="size-6 text-accent-400" />}
+                title="No studio sessions booked yet"
+                description="Ready to record? Request a studio session in one of our acoustic spaces."
+                action={
+                  <Button type="button" onClick={() => setIsRequestModalOpen(true)}>
+                    <Plus weight="bold" className="size-4" />
+                    Request First Session
+                  </Button>
+                }
+              />
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <StaggerList className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {bookings.map((booking) => {
-                  const style = BOOKING_STATUS_STYLES[booking.status] || BOOKING_STATUS_STYLES.pending
                   const start = new Date(booking.start_time)
                   const end = new Date(booking.end_time)
-                  const durationHours = (end.getTime() - start.getTime()) / (1000 * 60 * 60)
+                  const durationHours = Math.max(
+                    0.5,
+                    Math.round(((end.getTime() - start.getTime()) / (1000 * 60 * 60)) * 10) / 10
+                  )
 
                   return (
-                    <div key={booking.id} className="glass-card rounded-xl p-5 flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-start justify-between">
+                    <StaggerItem key={booking.id}>
+                      <Card className="flex h-full flex-col justify-between">
+                        <CardContent className="flex h-full flex-col justify-between gap-4 p-5">
                           <div>
-                            <h3 className="font-bold text-sm text-text-primary">
-                              {booking.rooms?.name || 'Studio Room'}
-                            </h3>
-                            <p className="text-[11px] text-text-muted">
-                              {start.toLocaleDateString('en-IN', {
-                                weekday: 'short',
-                                month: 'short',
-                                day: 'numeric',
-                                year: 'numeric',
-                              })}
-                            </p>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h3 className="truncate text-sm font-semibold text-text-primary">
+                                  {booking.rooms?.name || 'Studio Room'}
+                                </h3>
+                                <p className="mt-0.5 text-xs text-text-muted">
+                                  {start.toLocaleDateString('en-IN', {
+                                    weekday: 'short',
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  })}
+                                </p>
+                              </div>
+                              <StatusBadge status={booking.status} />
+                            </div>
+
+                            <div className="mt-4 space-y-2 text-xs text-text-secondary">
+                              <p className="flex items-center gap-1.5 font-mono">
+                                <Clock className="size-3.5 text-text-tertiary" />
+                                {formatUtcIsoInStudioZone(booking.start_time, studioTimezone).time} —{' '}
+                                {formatUtcIsoInStudioZone(booking.end_time, studioTimezone).time} (
+                                {durationHours}h)
+                              </p>
+                              {booking.notes && (
+                                <p className="rounded-lg border border-border-subtle bg-bg-surface p-2.5 text-[11px] text-text-muted">
+                                  {booking.notes}
+                                </p>
+                              )}
+                            </div>
                           </div>
-                          <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${style.className}`}>
-                            {style.label}
-                          </span>
-                        </div>
 
-                        <div className="mt-4 space-y-1.5 text-xs text-text-secondary">
-                          <p>
-                            ⏰ {start.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} —{' '}
-                            {end.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} ({durationHours} hrs)
-                          </p>
-                          {booking.notes && (
-                            <p className="mt-2 text-[11px] text-text-muted italic bg-bg-surface p-2 rounded-lg border border-border-subtle">
-                              {booking.notes}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-border-subtle flex justify-between items-center text-xs">
-                        <span className="text-text-muted">Estimated Rate</span>
-                        <span className="font-bold text-accent-400">
-                          {booking.rooms?.hourly_rate
-                            ? `₹${(booking.rooms.hourly_rate * durationHours).toLocaleString('en-IN')}`
-                            : 'Confirmed upon review'}
-                        </span>
-                      </div>
-                    </div>
+                          <div className="flex items-center justify-between border-t border-border-subtle pt-3 text-xs">
+                            <span className="text-text-muted">
+                              {booking.rooms?.hourly_rate
+                                ? `Est. ₹${Math.round(
+                                    booking.rooms.hourly_rate * durationHours
+                                  ).toLocaleString('en-IN')}`
+                                : 'Upon review'}
+                            </span>
+                            {(booking.status === 'pending' || booking.status === 'confirmed') &&
+                              new Date(booking.start_time).getTime() > nowMs && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={isPending}
+                                  onClick={() => handleCancelBooking(booking.id)}
+                                  className="text-status-warning hover:bg-status-warning/10"
+                                >
+                                  <X className="size-3" />
+                                  Cancel
+                                </Button>
+                              )}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    </StaggerItem>
                   )
                 })}
-              </div>
+              </StaggerList>
             )}
-          </div>
-        )}
+          </TabsContent>
 
-        {/* Tab Content: Projects */}
-        {activeTab === 'projects' && (
-          <div className="space-y-4">
+          {/* Projects Tab */}
+          <TabsContent value="projects" className="mt-4">
             {projects.length === 0 ? (
-              <div className="glass-card rounded-xl p-12 text-center">
-                <p className="text-sm font-semibold text-text-primary">No Active Projects</p>
-                <p className="mt-1 text-xs text-text-muted">
-                  Your producer or mixing engineer will link deliverables and milestones here.
-                </p>
-              </div>
+              <EmptyState
+                icon={<MusicNotes weight="duotone" className="size-6 text-accent-400" />}
+                title="No active projects"
+                description="Your producer or mixing engineer will link deliverables and production milestones here."
+              />
             ) : (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {projects.map((project) => (
-                  <div key={project.id} className="glass-card rounded-xl p-6">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <h3 className="font-bold text-base text-text-primary">{project.title}</h3>
-                        <p className="text-xs text-text-muted mt-0.5 capitalize">
-                          {project.type || 'Album / EP'} • {project.tracks || 1} tracks
+                  <Card key={project.id}>
+                    <CardContent className="p-5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-semibold text-text-primary">
+                            {project.title}
+                          </h3>
+                          <p className="mt-0.5 text-xs capitalize text-text-muted">
+                            {project.type || 'Album / EP'} · {project.tracks || 1} tracks
+                          </p>
+                        </div>
+                        <StatusBadge status={project.status || 'in-progress'} />
+                      </div>
+
+                      <div className="mt-5 space-y-1.5">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-text-secondary">Production Progress</span>
+                          <span className="font-mono font-semibold tabular-nums text-text-primary">
+                            {project.progress ?? 0}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-elevated">
+                          <div
+                            className="h-full rounded-full bg-accent-400 transition-all duration-500"
+                            style={{ width: `${project.progress ?? 0}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      {project.deadline && (
+                        <p className="mt-4 font-mono text-xs text-text-muted">
+                          Target Release:{' '}
+                          {new Date(project.deadline).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
                         </p>
-                      </div>
-                      <span className="rounded-full bg-accent-600/20 border border-accent-600/30 px-3 py-1 text-xs font-semibold text-accent-400 capitalize">
-                        {project.status?.replace('-', ' ') || 'In Progress'}
-                      </span>
-                    </div>
+                      )}
 
-                    <div className="mt-6">
-                      <div className="flex justify-between text-xs mb-1.5">
-                        <span className="text-text-secondary">Production Progress</span>
-                        <span className="font-bold text-text-primary">{project.progress ?? 0}%</span>
-                      </div>
-                      <div className="h-2 w-full rounded-full bg-bg-surface overflow-hidden">
-                        <div
-                          className="h-full bg-accent-600 rounded-full transition-all duration-500"
-                          style={{ width: `${project.progress ?? 0}%` }}
-                        />
-                      </div>
-                    </div>
+                      <div className="mt-4 space-y-2.5 border-t border-border-subtle pt-3">
+                        <span className="block text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                          Project Deliverables
+                        </span>
 
-                    {project.deadline && (
-                      <p className="mt-4 text-xs text-text-muted">
-                        Target Release: {new Date(project.deadline).toLocaleDateString('en-IN', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </p>
-                    )}
+                        {(() => {
+                          const projectDeliverables = deliverables.filter(
+                            (d) => d.project_id === project.id
+                          )
+                          const projectAnalyses = audioAnalyses.filter(
+                            (a) => a.project_id === project.id && a.storage_path
+                          )
 
-                    <div className="mt-5 pt-3 border-t border-border-subtle flex items-center justify-between">
-                      <span className="text-[11px] text-text-tertiary">Audio deliverables ready</span>
-                      <button
-                        onClick={() => {
-                          const blob = new Blob(['SmartStudio AI Studio Deliverable Track'], { type: 'audio/wav' })
-                          const url = URL.createObjectURL(blob)
-                          const a = document.createElement('a')
-                          a.href = url
-                          a.download = `${project.title} - Master Audio (24-bit 48kHz).wav`
-                          a.click()
-                          URL.revokeObjectURL(url)
-                        }}
-                        className="rounded-lg bg-accent-600/20 text-accent-400 border border-accent-600/30 px-3 py-1.5 text-xs font-semibold hover:bg-accent-600/30 transition-colors inline-flex items-center gap-1.5"
-                      >
-                        <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                        </svg>
-                        Download Master (WAV)
-                      </button>
-                    </div>
-                  </div>
+                          if (projectDeliverables.length === 0 && projectAnalyses.length === 0) {
+                            return (
+                              <p className="text-xs text-text-muted">
+                                No deliverables uploaded for this project yet.
+                              </p>
+                            )
+                          }
+
+                          return (
+                            <div className="space-y-2">
+                              {projectDeliverables.map((del) => {
+                                const isAudio = del.mime_type.startsWith('audio/')
+                                return (
+                                  <div
+                                    key={del.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-3 py-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="truncate text-xs font-medium text-text-primary">
+                                        {del.file_name}
+                                      </p>
+                                      <p className="font-mono text-[10px] text-text-muted">
+                                        {del.deliverable_type} · {formatFileSize(del.file_size_bytes)}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      {isAudio && (
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="xs"
+                                          disabled={loadingFileId === del.id}
+                                          onClick={async () => {
+                                            setLoadingFileId(del.id)
+                                            try {
+                                              const res = await getDeliverableSignedUrlAction(
+                                                del.storage_path
+                                              )
+                                              if (res.error || !res.signedUrl) {
+                                                toast.error(res.error || 'Unable to load preview.')
+                                                return
+                                              }
+                                              setPreviewAudio({
+                                                id: del.id,
+                                                name: del.file_name,
+                                                url: res.signedUrl,
+                                              })
+                                            } finally {
+                                              setLoadingFileId(null)
+                                            }
+                                          }}
+                                        >
+                                          <Play className="size-3.5" />
+                                          Play
+                                        </Button>
+                                      )}
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        disabled={loadingFileId === del.id}
+                                        onClick={async () => {
+                                          setLoadingFileId(del.id)
+                                          try {
+                                            const res = await getDeliverableSignedUrlAction(
+                                              del.storage_path
+                                            )
+                                            if (res.error || !res.signedUrl) {
+                                              toast.error(res.error || 'Download failed.')
+                                              return
+                                            }
+                                            const a = document.createElement('a')
+                                            a.href = res.signedUrl
+                                            a.download = del.file_name
+                                            a.rel = 'noopener noreferrer'
+                                            document.body.appendChild(a)
+                                            a.click()
+                                            document.body.removeChild(a)
+                                          } finally {
+                                            setLoadingFileId(null)
+                                          }
+                                        }}
+                                      >
+                                        {loadingFileId === del.id ? (
+                                          <SpinnerGap className="size-3.5 animate-spin" />
+                                        ) : (
+                                          <DownloadSimple className="size-3.5" />
+                                        )}
+                                        Download
+                                      </Button>
+                                    </div>
+                                  </div>
+                                )
+                              })}
+
+                              {projectAnalyses.map((aa) => (
+                                <div
+                                  key={aa.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/40 px-3 py-2"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-medium text-text-primary">
+                                      {aa.file_name}
+                                    </p>
+                                    <p className="font-mono text-[10px] text-text-muted">
+                                      DSP Reference · Peak {Number(aa.sample_peak_dbfs).toFixed(2)} dBFS
+                                    </p>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={loadingFileId === aa.id}
+                                    onClick={async () => {
+                                      setLoadingFileId(aa.id)
+                                      try {
+                                        const res = await getAudioAnalysisSignedUrlAction(aa.id)
+                                        if (res.error || !res.signedUrl) {
+                                          toast.error(res.error || 'Unable to load audio.')
+                                          return
+                                        }
+                                        setPreviewAudio({
+                                          id: aa.id,
+                                          name: aa.file_name,
+                                          url: res.signedUrl,
+                                        })
+                                      } finally {
+                                        setLoadingFileId(null)
+                                      }
+                                    }}
+                                  >
+                                    <Play className="size-3.5" />
+                                    Listen
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          )
+                        })()}
+
+                        {previewAudio && (
+                          <div className="mt-2 rounded-lg border border-accent-500/30 bg-bg-surface p-2.5">
+                            <p className="mb-1 truncate font-mono text-[11px] text-accent-400">
+                              Playing: {previewAudio.name}
+                            </p>
+                            <audio controls src={previewAudio.url} className="h-9 w-full" />
+                          </div>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
                 ))}
               </div>
             )}
-          </div>
-        )}
+          </TabsContent>
 
-        {/* Tab Content: Invoices */}
-        {activeTab === 'invoices' && (
-          <div className="space-y-4">
+          {/* Invoices Tab */}
+          <TabsContent value="invoices" className="mt-4">
             {invoices.length === 0 ? (
-              <div className="glass-card rounded-xl p-12 text-center">
-                <p className="text-sm font-semibold text-text-primary">No Billing Statements</p>
-                <p className="mt-1 text-xs text-text-muted">
-                  All studio session invoices and payment receipts will appear here.
-                </p>
-              </div>
+              <EmptyState
+                icon={<Receipt weight="duotone" className="size-6 text-accent-400" />}
+                title="No billing statements"
+                description="All studio session invoices and payment receipts will appear here."
+              />
             ) : (
-              <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary/50">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-border-subtle bg-bg-surface/50 text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
-                      <th className="px-5 py-3">Invoice #</th>
-                      <th className="px-5 py-3">Due Date</th>
-                      <th className="px-5 py-3">Amount (INR)</th>
-                      <th className="px-5 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-subtle">
-                    {invoices.map((inv) => (
-                      <tr key={inv.id} className="transition-colors hover:bg-bg-surface/30">
-                        <td className="px-5 py-4 font-mono font-medium text-text-primary">
-                          INV-{inv.id.substring(0, 8).toUpperCase()}
-                        </td>
-                        <td className="px-5 py-4 text-text-secondary">
-                          {inv.due_date ? new Date(inv.due_date).toLocaleDateString('en-IN') : 'On Receipt'}
-                        </td>
-                        <td className="px-5 py-4 font-bold text-accent-400">
-                          ₹{Number(inv.amount).toLocaleString('en-IN')}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span
-                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                              inv.status === 'paid'
-                                ? 'bg-status-success/15 text-status-success'
-                                : 'bg-status-warning/15 text-status-warning'
-                            }`}
-                          >
-                            {inv.status === 'paid' ? 'Paid' : 'Unpaid / Due'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Card className="overflow-hidden">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Invoice #</TableHead>
+                      <TableHead>Due Date</TableHead>
+                      <TableHead className="text-right">Amount (INR)</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {invoices.map((inv) => {
+                      const bal = computeInvoiceBalance(
+                        Number(inv.amount),
+                        Number(inv.amount_paid || 0)
+                      )
+                      const invPayments = payments.filter((p) => p.invoice_id === inv.id)
+                      const canPay =
+                        razorpayConfigured &&
+                        (inv.status === 'unpaid' || inv.status === 'partially_paid')
+                      return (
+                        <TableRow key={inv.id}>
+                          <TableCell className="font-mono font-medium text-text-primary">
+                            INV-{inv.id.substring(0, 8).toUpperCase()}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-text-secondary">
+                            {inv.due_date
+                              ? new Date(inv.due_date).toLocaleDateString('en-IN')
+                              : 'On Receipt'}
+                          </TableCell>
+                          <TableCell className="text-right font-mono font-semibold tabular-nums text-accent-400">
+                            <div>₹{Number(inv.amount).toLocaleString('en-IN')}</div>
+                            {inv.status === 'partially_paid' && (
+                              <div className="text-[10px] font-normal text-text-muted">
+                                Due: ₹{bal.remaining.toLocaleString('en-IN')}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge status={inv.status || 'unpaid'} />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {canPay && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  disabled={payingInvoiceId === inv.id}
+                                  onClick={() => handlePayOnline(inv)}
+                                >
+                                  {payingInvoiceId === inv.id ? 'Starting...' : 'Pay Online'}
+                                </Button>
+                              )}
+                              {(invPayments.length > 0 ||
+                                inv.status === 'paid' ||
+                                inv.status === 'partially_paid' ||
+                                inv.status === 'refunded') && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => setReceiptInvoice(inv)}
+                                >
+                                  <Receipt className="size-3.5" />
+                                  Receipt
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
             )}
-          </div>
-        )}
+          </TabsContent>
+        </Tabs>
       </main>
 
-      {/* Session Request Modal */}
-      {isRequestModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="w-full max-w-md rounded-2xl border border-border-default bg-bg-secondary p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-border-subtle">
-              <h2 className="text-lg font-bold text-text-primary">Request Studio Session</h2>
-              <button onClick={() => setIsRequestModalOpen(false)} className="text-text-muted hover:text-text-primary">✕</button>
+      {/* Customer Payment Receipt Modal */}
+      <Dialog
+        open={receiptInvoice !== null}
+        onOpenChange={(open) => {
+          if (!open) setReceiptInvoice(null)
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Payment Receipt</DialogTitle>
+            <DialogDescription>
+              {studioName} · INV-{receiptInvoice?.id.slice(0, 8).toUpperCase()}
+            </DialogDescription>
+          </DialogHeader>
+          {receiptInvoice && (
+            <div className="mt-3 space-y-4 text-xs">
+              <div className="rounded-xl border border-border-default bg-bg-surface p-4 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-text-muted">Invoice Total</span>
+                  <span className="font-mono font-semibold text-text-primary">
+                    ₹{Number(receiptInvoice.amount).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-text-muted">Collected</span>
+                  <span className="font-mono font-semibold text-status-success">
+                    ₹
+                    {computeInvoiceBalance(
+                      Number(receiptInvoice.amount),
+                      Number(receiptInvoice.amount_paid || 0)
+                    ).paid.toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-text-muted">Status</span>
+                  <StatusBadge status={receiptInvoice.status} />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {payments
+                  .filter((p) => p.invoice_id === receiptInvoice.id)
+                  .map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between rounded-lg border border-border-subtle p-2.5"
+                    >
+                      <div>
+                        <p className="font-medium uppercase text-text-primary">
+                          {p.method.replace('_', ' ')}
+                        </p>
+                        <p className="font-mono text-[10px] text-text-muted">
+                          {new Date(p.paid_at).toLocaleString('en-IN')}
+                          {p.reference ? ` · ${p.reference}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono font-semibold text-status-success">
+                        ₹{Number(p.amount).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setReceiptInvoice(null)}>
+                  Close
+                </Button>
+                <Button type="button" onClick={() => window.print()}>
+                  <Printer className="size-4" />
+                  Print
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Request Studio Session Dialog */}
+      <Dialog open={isRequestModalOpen} onOpenChange={setIsRequestModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Request Studio Session</DialogTitle>
+            <DialogDescription>
+              Submit a preferred studio room, date, and duration. Management confirms availability directly.
+            </DialogDescription>
+          </DialogHeader>
+
+          {formState.error && (
+            <div className="mt-4 rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
+              {formState.error}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              handleRequestSubmit(new FormData(e.currentTarget))
+            }}
+            className="mt-4 space-y-4"
+          >
+            <div>
+              <FieldLabel htmlFor="cust-room" required>
+                Select Room
+              </FieldLabel>
+              <FormSelect id="cust-room" name="room_id" required defaultValue={rooms[0]?.id || ''}>
+                <option value="" disabled>
+                  Choose a recording space
+                </option>
+                {rooms.map((room) => (
+                  <option key={room.id} value={room.id}>
+                    {room.name} {room.hourly_rate ? `(₹${room.hourly_rate}/hr)` : ''}
+                  </option>
+                ))}
+              </FormSelect>
             </div>
 
-            {formState.error && (
-              <div className="mt-4 rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
-                {formState.error}
-              </div>
-            )}
-
-            <form action={handleRequestSubmit} className="mt-5 space-y-4">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Select Room <span className="text-status-error">*</span>
-                </label>
-                <select
-                  name="room_id"
+                <FieldLabel htmlFor="cust-date" required>
+                  Date
+                </FieldLabel>
+                <Input
+                  id="cust-date"
+                  type="date"
+                  name="date"
                   required
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                >
-                  <option value="" disabled>Choose a recording space</option>
-                  {rooms.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name} {room.hourly_rate ? `(₹${room.hourly_rate}/hr)` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-text-secondary mb-1">
-                    Date <span className="text-status-error">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    name="date"
-                    required
-                    defaultValue={defaultSessionDate}
-                    className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-text-secondary mb-1">
-                    Start Time <span className="text-status-error">*</span>
-                  </label>
-                  <input
-                    type="time"
-                    name="start_time"
-                    required
-                    defaultValue="14:00"
-                    className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Duration (Hours)
-                </label>
-                <select
-                  name="duration"
-                  defaultValue="2"
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                >
-                  <option value="1">1 Hour</option>
-                  <option value="2">2 Hours</option>
-                  <option value="3">3 Hours</option>
-                  <option value="4">4 Hours (Half Day)</option>
-                  <option value="8">8 Hours (Full Day Lockout)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Session Goals & Technical Notes
-                </label>
-                <textarea
-                  name="notes"
-                  rows={3}
-                  placeholder="e.g. Lead vocal tracking, acoustic guitar overdubs, need Neumann U87 setup."
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
+                  defaultValue={defaultSessionDate}
                 />
               </div>
 
-              <div className="mt-6 flex justify-end gap-3 pt-3 border-t border-border-subtle">
-                <button
-                  type="button"
-                  onClick={() => setIsRequestModalOpen(false)}
-                  className="rounded-lg border border-border-default bg-bg-surface px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
-                >
-                  {isPending ? 'Submitting...' : 'Submit Session Request'}
-                </button>
+              <div>
+                <FieldLabel htmlFor="cust-time" required>
+                  Start Time
+                </FieldLabel>
+                <Input
+                  id="cust-time"
+                  type="time"
+                  name="start_time"
+                  required
+                  defaultValue="14:00"
+                />
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="cust-duration">Duration (Hours)</FieldLabel>
+              <FormSelect id="cust-duration" name="duration" defaultValue="2">
+                <option value="1">1 Hour</option>
+                <option value="2">2 Hours</option>
+                <option value="3">3 Hours</option>
+                <option value="4">4 Hours (Half Day)</option>
+                <option value="8">8 Hours (Full Day Lockout)</option>
+              </FormSelect>
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="cust-notes">Session Goals & Technical Notes</FieldLabel>
+              <Textarea
+                id="cust-notes"
+                name="notes"
+                rows={3}
+                placeholder="e.g. Lead vocal tracking, acoustic guitar overdubs, need Neumann U87 setup."
+              />
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsRequestModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isPending}>
+                {isPending ? 'Submitting...' : 'Submit Session Request'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

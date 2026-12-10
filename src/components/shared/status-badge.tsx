@@ -18,6 +18,9 @@ const STATUS_VARIANTS: Record<string, BadgeProps['variant']> = {
 
   // Invoice statuses
   paid: 'success',
+  partially_paid: 'gold',
+  unpaid: 'warning',
+  refunded: 'magenta',
   sent: 'info',
   draft: 'default',
   overdue: 'destructive',

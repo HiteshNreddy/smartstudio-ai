@@ -3,8 +3,7 @@ import { Buildings, Warning } from '@phosphor-icons/react/dist/ssr'
 import { AuthCompactShell } from '@/components/auth/auth-shell'
 import {
   isSupabaseConfigured,
-  getAuthenticatedUser,
-  getUserStudios,
+  resolveUserWorkspaceContext,
 } from '@/lib/supabase/auth'
 import OnboardingForm from './onboarding-form'
 
@@ -53,13 +52,14 @@ export default async function OnboardingPage() {
     )
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
+  const { context } = await resolveUserWorkspaceContext()
+  if (context.kind === 'unauthenticated') {
     redirect('/login')
   }
-
-  const studios = await getUserStudios()
-  if (studios.length > 0) {
+  if (context.kind === 'customer') {
+    redirect('/customer')
+  }
+  if (context.kind === 'staff') {
     redirect('/')
   }
 

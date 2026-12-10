@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { getPostAuthDestination } from '@/lib/auth/workspace-routing'
+import { resolveUserWorkspaceContext } from '@/lib/supabase/auth'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import type { EmailOtpType } from '@supabase/supabase-js'
 
@@ -21,6 +23,10 @@ export async function GET(request: Request) {
       const supabase = await createServerSupabaseClient()
       const { error } = await supabase.auth.exchangeCodeForSession(code)
       if (!error) {
+        if (next === '/') {
+          const { context } = await resolveUserWorkspaceContext()
+          return NextResponse.redirect(`${origin}${getPostAuthDestination(context)}`)
+        }
         return NextResponse.redirect(`${origin}${next}`)
       }
     } catch {
@@ -40,6 +46,10 @@ export async function GET(request: Request) {
         type,
       })
       if (!error) {
+        if (next === '/') {
+          const { context } = await resolveUserWorkspaceContext()
+          return NextResponse.redirect(`${origin}${getPostAuthDestination(context)}`)
+        }
         return NextResponse.redirect(`${origin}${next}`)
       }
     } catch {

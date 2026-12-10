@@ -37,11 +37,11 @@ function DialogContent({
   return (
     <DialogPortal>
       <DialogBackdrop />
-      <DialogPrimitive.Viewport className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <DialogPrimitive.Viewport className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 overflow-y-auto">
         <DialogPrimitive.Popup
           data-slot="dialog-content"
           className={cn(
-            'relative w-full max-w-lg rounded-xl border border-border-default bg-bg-secondary p-6 text-text-primary shadow-2xl outline-none transition-all duration-200 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
+            'relative my-auto w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-border-default bg-bg-secondary p-6 text-text-primary shadow-2xl outline-none transition-all duration-200 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
             className
           )}
           {...props}

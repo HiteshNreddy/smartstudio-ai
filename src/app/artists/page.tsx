@@ -1,6 +1,5 @@
-import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, getActiveStudio, getAuthenticatedUser } from '@/lib/supabase/auth'
+import { isSupabaseConfigured, requireStaffWorkspace } from '@/lib/supabase/auth'
 import type { Database } from '@/lib/supabase/database.types'
 import { isMissingTableError } from '@/lib/ai/crm-service'
 import ArtistClientView from './artist-client-view'
@@ -26,19 +25,7 @@ export default async function ArtistsPage() {
     return <ArtistClientView artists={[]} accessRequests={[]} isConfigured={false} />
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
-    redirect('/login')
-  }
-
-  const activeStudio = await getActiveStudio()
-  if (!activeStudio) {
-    redirect('/onboarding')
-  }
-
-  if (activeStudio.role === 'artist') {
-    redirect('/customer')
-  }
+  const { user, activeStudio } = await requireStaffWorkspace()
 
   const supabase = await createServerSupabaseClient()
   const studioId = activeStudio.studio.id

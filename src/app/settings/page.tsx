@@ -1,14 +1,23 @@
-import Link from 'next/link'
-import { redirect } from 'next/navigation'
-import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, getActiveStudio, getAuthenticatedUser } from '@/lib/supabase/auth'
+import { WarningCircle } from '@phosphor-icons/react/dist/ssr'
+import { PageHeader } from '@/components/shared/page-header'
+import { Card, CardContent } from '@/components/ui/card'
+import { isSupabaseConfigured, requireStaffWorkspace } from '@/lib/supabase/auth'
 import type { Database } from '@/lib/supabase/database.types'
+import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { isRazorpayConfigured } from '@/lib/billing/razorpay'
+import { isResendConfigured } from '@/lib/communications/resend'
+import { isWhatsAppCloudConfigured } from '@/lib/communications/whatsapp'
+import SettingsClientView, {
+  type IntegrationItem,
+  type StaffMemberItem,
+} from './settings-client-view'
 
 type RoomRow = Database['public']['Tables']['rooms']['Row']
+type AuditLogRow = Database['public']['Tables']['audit_logs']['Row']
 
 export const metadata = {
   title: 'Settings — SmartStudio AI',
-  description: 'Application settings, studio configuration, and room management.',
+  description: 'Application settings, studio configuration, staff directory, and audit logs.',
 }
 
 export default async function SettingsPage() {
@@ -16,243 +25,140 @@ export default async function SettingsPage() {
 
   if (!configured) {
     return (
-      <div className="animate-fade-in space-y-6">
-        <div className="rounded-xl border border-status-warning/40 bg-status-warning/10 p-6 text-status-warning">
-          <h2 className="text-base font-bold">Supabase Environment Unconfigured</h2>
-          <p className="mt-1 text-xs text-text-secondary">
-            Settings require an active database connection. Add valid Supabase keys to <code className="text-accent-400">.env.local</code> to manage your studio profile and rooms.
-          </p>
-        </div>
+      <div className="space-y-6">
+        <PageHeader
+          title="Studio Settings"
+          description="Organization configuration, studio spaces, and connected services."
+        />
+        <Card className="border-status-warning/40 bg-status-warning/10">
+          <CardContent className="flex items-start gap-3 p-5">
+            <WarningCircle weight="fill" className="mt-0.5 size-5 shrink-0 text-status-warning" />
+            <div>
+              <h2 className="text-sm font-semibold text-status-warning">
+                Supabase Environment Unconfigured
+              </h2>
+              <p className="mt-1 text-xs text-text-secondary">
+                Settings require an active database connection. Supply valid keys in{' '}
+                <code className="font-mono text-accent-400">.env.local</code> to manage your studio
+                profile and rooms.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     )
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
-    redirect('/login')
-  }
-
-  const activeStudio = await getActiveStudio()
-  if (!activeStudio) {
-    redirect('/onboarding')
-  }
-
+  const { user, activeStudio } = await requireStaffWorkspace()
   const studioId = activeStudio.studio.id
+  const isOwner = activeStudio.role === 'owner'
   const supabase = await createServerSupabaseClient()
 
-  // Fetch real studio rooms
-  const { data: rooms } = await supabase
-    .from('rooms')
-    .select('*')
-    .eq('studio_id', studioId)
-    .order('name')
+  const [studioRes, roomsRes, membershipsRes, auditRes] = await Promise.all([
+    supabase
+      .from('studios')
+      .select('id, name, slug, timezone, opening_hour, closing_hour')
+      .eq('id', studioId)
+      .single(),
+    supabase.from('rooms').select('*').eq('studio_id', studioId).order('name'),
+    supabase
+      .from('studio_memberships')
+      .select('id, user_id, role, created_at')
+      .eq('studio_id', studioId)
+      .in('role', ['owner', 'admin', 'engineer'])
+      .order('created_at', { ascending: true }),
+    isOwner
+      ? supabase
+          .from('audit_logs')
+          .select('*')
+          .eq('studio_id', studioId)
+          .order('created_at', { ascending: false })
+          .limit(100)
+      : Promise.resolve({ data: [] }),
+  ])
 
-  const roomsList = (rooms as RoomRow[]) || []
+  const memberships = membershipsRes.data || []
+  const userIds = memberships.map((m) => m.user_id)
+  const { data: profiles } =
+    userIds.length > 0
+      ? await supabase.from('profiles').select('id, full_name').in('id', userIds)
+      : { data: [] }
+
+  const profileNameById = new Map((profiles || []).map((p) => [p.id, p.full_name]))
+  const staffMembers: StaffMemberItem[] = memberships.map((m) => ({
+    id: m.id,
+    user_id: m.user_id,
+    role: m.role,
+    created_at: m.created_at,
+    full_name: profileNameById.get(m.user_id) ?? null,
+  }))
+
+  const geminiConfigured = Boolean(
+    process.env.GEMINI_API_KEY?.trim() && !process.env.GEMINI_API_KEY.includes('your-')
+  )
+  const resendConfigured = isResendConfigured()
+  const whatsappConfigured = isWhatsAppCloudConfigured()
+  const razorpayConfigured = isRazorpayConfigured()
+
+  const integrations: IntegrationItem[] = [
+    {
+      name: 'Supabase PostgreSQL',
+      status: 'Connected',
+      connected: true,
+      description: 'Primary relational database with tenant isolation and row-level security.',
+    },
+    {
+      name: 'Gemini AI (Artist CRM)',
+      status: geminiConfigured ? 'Connected' : 'Not Configured',
+      connected: geminiConfigured,
+      description: 'Server-side AI Artist Insights, follow-up drafts, and CRM recommendations.',
+    },
+    {
+      name: 'Resend Email Delivery',
+      status: resendConfigured ? 'Connected' : 'Not Configured',
+      connected: resendConfigured,
+      description:
+        resendConfigured
+          ? 'Human-approved artist follow-up emails active.'
+          : 'Requires RESEND_API_KEY and RESEND_FROM_EMAIL in server environment.',
+    },
+    {
+      name: 'WhatsApp Business Cloud API',
+      status: whatsappConfigured ? 'Connected' : 'Fallback Only',
+      connected: whatsappConfigured,
+      description: whatsappConfigured
+        ? 'Direct Meta WhatsApp Cloud delivery active.'
+        : 'Requires WHATSAPP_CLOUD_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID; manual WhatsApp Web fallback available.',
+    },
+    {
+      name: 'Razorpay Invoicing',
+      status: razorpayConfigured ? 'Connected' : 'Not Configured',
+      connected: razorpayConfigured,
+      description: razorpayConfigured
+        ? 'Server-side order creation and HMAC signature verification active.'
+        : 'Requires RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in server environment.',
+    },
+  ]
+
+  const studioData = studioRes.data ?? {
+    id: activeStudio.studio.id,
+    name: activeStudio.studio.name,
+    slug: activeStudio.studio.slug,
+    timezone: 'Asia/Kolkata',
+    opening_hour: 8,
+    closing_hour: 23,
+  }
 
   return (
-    <div className="animate-fade-in space-y-8">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-text-primary">Studio Settings</h1>
-        <p className="mt-1 text-sm text-text-secondary">
-          Manage your organization profile, recording rooms, and external service links.
-        </p>
-      </div>
-
-      <div className="max-w-3xl space-y-8">
-        {/* Studio Profile */}
-        <section className="glass-card rounded-xl p-6">
-          <div className="flex items-center justify-between pb-4 border-b border-border-subtle">
-            <div>
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-text-tertiary">
-                Studio Organization
-              </h2>
-              <p className="mt-0.5 text-xs text-text-muted">
-                Tenant configuration and access identifiers.
-              </p>
-            </div>
-            <span className="rounded-full bg-accent-600/20 px-3 py-1 text-xs font-semibold text-accent-400 border border-accent-600/30 uppercase tracking-wide">
-              Role: {activeStudio.role}
-            </span>
-          </div>
-
-          <div className="mt-5 space-y-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
-                Studio Name
-              </label>
-              <input
-                type="text"
-                value={activeStudio.studio.name}
-                readOnly
-                className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 text-sm text-text-primary outline-none cursor-default"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
-                URL Identifier (Slug)
-              </label>
-              <input
-                type="text"
-                value={activeStudio.studio.slug}
-                readOnly
-                className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 font-mono text-sm text-text-muted outline-none cursor-default"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
-                Tenant Studio ID
-              </label>
-              <input
-                type="text"
-                value={activeStudio.studio.id}
-                readOnly
-                className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 font-mono text-xs text-text-muted outline-none cursor-default"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-text-secondary">
-                Authenticated User Email
-              </label>
-              <input
-                type="text"
-                value={user.email ?? 'No email provided'}
-                readOnly
-                className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 text-sm text-text-primary outline-none cursor-default"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Real Rooms Section */}
-        <section className="glass-card rounded-xl p-6">
-          <div className="flex items-center justify-between pb-4 border-b border-border-subtle">
-            <div>
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-text-tertiary">
-                Studio Rooms & Spaces
-              </h2>
-              <p className="mt-0.5 text-xs text-text-muted">
-                Configured physical recording spaces for session booking.
-              </p>
-            </div>
-            <div className="flex items-center gap-3">
-              <Link
-                href="/rooms"
-                className="text-xs font-semibold text-accent-400 hover:text-accent-300"
-              >
-                Manage Rooms →
-              </Link>
-              <Link
-                href="/bookings"
-                className="text-xs font-medium text-text-secondary hover:text-text-primary"
-              >
-                Bookings
-              </Link>
-            </div>
-          </div>
-
-          <div className="mt-5 space-y-3">
-            {roomsList.length === 0 ? (
-              <div className="py-6 text-center text-xs text-text-muted">
-                No rooms configured yet for this studio.
-              </div>
-            ) : (
-              roomsList.map((room) => (
-                <div
-                  key={room.id}
-                  className="flex items-center justify-between rounded-lg border border-border-subtle p-4 transition-colors hover:border-border-default bg-bg-surface/50"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-text-primary">{room.name}</p>
-                    <p className="mt-0.5 text-xs text-text-muted">
-                      {room.description || 'No description provided'}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-semibold text-accent-400">
-                      {room.hourly_rate ? `₹${room.hourly_rate}/hr` : 'Custom Rate'}
-                    </p>
-                    <span className="text-[10px] text-text-tertiary">Active</span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-
-        {/* Integrations (Truthfully marked) */}
-        <section className="glass-card rounded-xl p-6">
-          <div className="pb-4 border-b border-border-subtle">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-text-tertiary">
-              External Integrations
-            </h2>
-            <p className="mt-0.5 text-xs text-text-muted">
-              Connection status of cloud services and third-party APIs.
-            </p>
-          </div>
-
-          <div className="mt-5 space-y-3">
-            <div className="flex items-center justify-between rounded-lg border border-border-subtle p-4 bg-bg-surface/50">
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-semibold text-text-primary">Supabase PostgreSQL</p>
-                  <span className="rounded-full bg-status-success/10 px-2 py-0.5 text-[10px] font-semibold text-status-success uppercase">
-                    Connected
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-text-muted">
-                  Primary relational database with tenant isolation and RLS policies.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-border-subtle p-4 bg-bg-surface/50">
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-semibold text-text-primary">Google Calendar</p>
-                  <span className="rounded-full bg-text-muted/10 px-2 py-0.5 text-[10px] font-semibold text-text-muted uppercase">
-                    Not Connected
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-text-muted">
-                  Calendar sync integration currently in development.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-border-subtle p-4 bg-bg-surface/50">
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-semibold text-text-primary">Razorpay Invoicing</p>
-                  <span className="rounded-full bg-text-muted/10 px-2 py-0.5 text-[10px] font-semibold text-text-muted uppercase">
-                    Not Connected
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-text-muted">
-                  Direct payment gateway integration pending configuration.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-border-subtle p-4 bg-bg-surface/50">
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-semibold text-text-primary">WhatsApp Business</p>
-                  <span className="rounded-full bg-text-muted/10 px-2 py-0.5 text-[10px] font-semibold text-text-muted uppercase">
-                    Not Connected
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-text-muted">
-                  Client booking notifications gateway pending API token.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
+    <SettingsClientView
+      studio={studioData}
+      userEmail={user.email ?? 'No email provided'}
+      currentUserId={user.id}
+      userRole={activeStudio.role}
+      rooms={(roomsRes.data as RoomRow[]) || []}
+      staffMembers={staffMembers}
+      auditLogs={(auditRes.data as AuditLogRow[]) || []}
+      integrations={integrations}
+    />
   )
 }

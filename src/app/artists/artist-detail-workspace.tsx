@@ -2,8 +2,37 @@
 
 import { useRef, useState, useTransition } from 'react'
 import { toast } from 'sonner'
+import {
+  ArrowSquareOut,
+  ArrowsClockwise,
+  Check,
+  Copy,
+  Database as DatabaseIcon,
+  LinkBreak,
+  PaperPlaneTilt,
+  PencilSimple,
+  Plus,
+  Sparkle,
+  SpinnerGap,
+  Trash,
+} from '@phosphor-icons/react'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
-import type { Database, InteractionType, UserRole } from '@/lib/supabase/database.types'
+import { EmptyState } from '@/components/shared/empty-state'
+import { FadeIn } from '@/components/shared/motion'
+import { StatusBadge } from '@/components/shared/status-badge'
+import { Badge, type BadgeProps } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input, Textarea } from '@/components/ui/input'
+import { FieldLabel, FormSelect } from '@/components/ui/select'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   VALID_FOLLOW_UP_CHANNELS,
   VALID_FOLLOW_UP_TONES,
@@ -14,6 +43,7 @@ import {
   type FollowUpTone,
 } from '@/lib/ai/crm-schemas'
 import type { AiErrorCode } from '@/lib/ai/gemini-client'
+import type { Database, InteractionType, UserRole } from '@/lib/supabase/database.types'
 import AiErrorBanner, { type AiUiErrorState } from './ai-error-banner'
 import {
   createArtistInteractionAction,
@@ -27,10 +57,11 @@ type ProjectRow = Database['public']['Tables']['projects']['Row']
 type InvoiceRow = Database['public']['Tables']['invoices']['Row']
 type InteractionRow = Database['public']['Tables']['artist_interactions']['Row']
 
-export interface ArtistBookingSummary extends Pick<
-  BookingRow,
-  'id' | 'artist_id' | 'start_time' | 'end_time' | 'status' | 'notes'
-> {
+export interface ArtistBookingSummary
+  extends Pick<
+    BookingRow,
+    'id' | 'artist_id' | 'start_time' | 'end_time' | 'status' | 'notes'
+  > {
   rooms?: { name: string } | null
 }
 
@@ -67,61 +98,43 @@ interface ArtistDetailWorkspaceProps {
 
 const INTERACTION_TYPE_META: Record<
   InteractionType,
-  { label: string; badgeClass: string }
+  { label: string; variant: BadgeProps['variant'] }
 > = {
-  call: {
-    label: 'Call',
-    badgeClass: 'bg-accent-600/15 text-accent-400 border-accent-600/30',
-  },
-  meeting: {
-    label: 'Meeting',
-    badgeClass: 'bg-magenta/15 text-rose border-magenta/30',
-  },
-  whatsapp: {
-    label: 'WhatsApp',
-    badgeClass: 'bg-accent-500/15 text-accent-300 border-accent-500/30',
-  },
-  email: {
-    label: 'Email',
-    badgeClass: 'bg-accent-800/20 text-text-warm border-accent-800/30',
-  },
-  note: {
-    label: 'Note',
-    badgeClass: 'bg-bg-elevated text-text-secondary border-border-default',
-  },
+  call: { label: 'Call', variant: 'gold' },
+  meeting: { label: 'Meeting', variant: 'magenta' },
+  whatsapp: { label: 'WhatsApp', variant: 'success' },
+  email: { label: 'Email', variant: 'info' },
+  note: { label: 'Note', variant: 'default' },
 }
 
-const ENGAGEMENT_BADGE_STYLES: Record<EngagementStatus, string> = {
-  Active: 'bg-accent-600/20 text-accent-300 border-accent-600/40',
-  Warm: 'bg-accent-500/15 text-accent-400 border-accent-500/30',
-  'At Risk': 'bg-status-error/15 text-status-error border-status-error/30',
-  'New Inquiry': 'bg-magenta/15 text-rose border-magenta/30',
-  Inactive: 'bg-bg-elevated text-text-muted border-border-default',
-  'Insufficient Data': 'bg-bg-elevated text-text-warm border-border-strong/40',
+const ENGAGEMENT_BADGE_VARIANT: Record<EngagementStatus, BadgeProps['variant']> = {
+  Active: 'success',
+  Warm: 'gold',
+  'At Risk': 'destructive',
+  'New Inquiry': 'magenta',
+  Inactive: 'default',
+  'Insufficient Data': 'outline',
 }
 
 const PURPOSE_PRESETS = [
-  'Studio Introduction',
   'Booking Check-in',
   'Project Status Update',
-  'Re-engagement',
   'Invoice Follow-up',
-  'Additional Studio Services',
-  'Session Preparation',
+  'Re-engagement',
+  'Mastering & Mix Review',
 ]
 
-function formatTimestamp(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString('en-IN', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return iso
-  }
+function formatTimestamp(iso?: string | null) {
+  if (!iso) return 'Unknown'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString('en-IN', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 export default function ArtistDetailWorkspace({
@@ -155,8 +168,6 @@ export default function ArtistDetailWorkspace({
 
   // AI Follow-up Generator state
   const [purpose, setPurpose] = useState<string>(() => {
-    if (bookings.length === 0 && projects.length === 0) return 'Studio Introduction'
-    if (projects.some((p) => p.status !== 'delivered')) return 'Project Status Update'
     if (canViewInvoices && invoices.some((i) => i.status === 'unpaid')) return 'Invoice Follow-up'
     if (bookings.length > 0) return 'Booking Check-in'
     return 'Re-engagement'
@@ -171,14 +182,29 @@ export default function ArtistDetailWorkspace({
   const [followUpError, setFollowUpError] = useState<AiUiErrorState | null>(null)
   const followUpInFlightRef = useRef(false)
   const [copiedState, setCopiedState] = useState<'idle' | 'copied'>('idle')
+  const [recipientInput, setRecipientInput] = useState<string>(
+    () => (artist.phone || artist.email || '')
+  )
+  const [sendApprovalOpen, setSendApprovalOpen] = useState(false)
+  const [isSendingMessage, setIsSendingMessage] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [whatsappFallbackUrl, setWhatsappFallbackUrl] = useState<string | null>(null)
+  const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string>('')
+  const [lastSendResult, setLastSendResult] = useState<{
+    status: 'sent' | 'failed' | 'opened_fallback'
+    interactionId?: string
+    providerMessageId?: string | null
+    error?: string | null
+  } | null>(null)
 
   // Interaction Timeline state
   const [interactionType, setInteractionType] = useState<InteractionType>('call')
   const [interactionNotes, setInteractionNotes] = useState('')
   const [followUpDate, setFollowUpDate] = useState('')
   const [interactionError, setInteractionError] = useState<string | null>(null)
-  const [pendingDeleteInteractionId, setPendingDeleteInteractionId] = useState<string | null>(null)
-  const [interactionSuccess, setInteractionSuccess] = useState<string | null>(null)
+  const [pendingDeleteInteractionId, setPendingDeleteInteractionId] = useState<string | null>(
+    null
+  )
   const [editingInteractionId, setEditingInteractionId] = useState<string | null>(null)
   const [editType, setEditType] = useState<InteractionType>('note')
   const [editNotes, setEditNotes] = useState('')
@@ -217,6 +243,7 @@ export default function ArtistDetailWorkspace({
         return
       }
       setInsights(json.insights)
+      toast.success(`AI insights generated for ${artist.name}`)
     } catch {
       setInsightsError({
         message: 'Network error while contacting AI insights service. Please try again.',
@@ -271,6 +298,18 @@ export default function ArtistDetailWorkspace({
       setFollowUpResult(json.draft)
       setEditableSubject(json.draft.subject ?? '')
       setEditableMessage(json.draft.message)
+      setRecipientInput(
+        json.draft.channel === 'Email' ? artist.email || '' : artist.phone || ''
+      )
+      setPendingIdempotencyKey(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${artist.id}-${Date.now()}`
+      )
+      setSendError(null)
+      setWhatsappFallbackUrl(null)
+      setLastSendResult(null)
+      toast.success(`${json.draft.channel} follow-up draft ready for review`)
     } catch {
       setFollowUpError({
         message: 'Network error while generating follow-up message. Please try again.',
@@ -291,6 +330,7 @@ export default function ArtistDetailWorkspace({
     try {
       await navigator.clipboard.writeText(textToCopy)
       setCopiedState('copied')
+      toast.success('Copied message draft to clipboard')
       setTimeout(() => setCopiedState('idle'), 2000)
     } catch {
       setFollowUpError({
@@ -300,10 +340,119 @@ export default function ArtistDetailWorkspace({
     }
   }
 
+  const executeApprovedSend = async (retryInteractionId?: string) => {
+    if (isSendingMessage || !followUpResult) return
+    setIsSendingMessage(true)
+    setSendError(null)
+    setWhatsappFallbackUrl(null)
+
+    try {
+      const res = await fetch(`/api/crm/artists/${encodeURIComponent(artist.id)}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: followUpResult.channel,
+          recipient: recipientInput.trim(),
+          subject: followUpResult.channel === 'Email' ? editableSubject.trim() : undefined,
+          message: editableMessage.trim(),
+          approved: true,
+          idempotencyKey: pendingIdempotencyKey || undefined,
+          retryInteractionId,
+        }),
+      })
+
+      const json = (await res.json()) as {
+        ok?: boolean
+        error?: string
+        fallbackAvailable?: boolean
+        whatsappWebUrl?: string
+        interaction?: InteractionRow
+      }
+
+      if (json.interaction) {
+        onInteractionsChange([
+          json.interaction,
+          ...interactions.filter((item) => item.id !== json.interaction!.id),
+        ])
+      }
+
+      if (!res.ok) {
+        setSendError(json.error || 'Failed to send message.')
+        if (json.fallbackAvailable && json.whatsappWebUrl) {
+          setWhatsappFallbackUrl(json.whatsappWebUrl)
+        }
+        if (json.interaction) {
+          setLastSendResult({
+            status: 'failed',
+            interactionId: json.interaction.id,
+            error: json.error || 'Delivery failed',
+          })
+        }
+        toast.error(json.error || 'Message delivery failed')
+        return
+      }
+
+      setSendApprovalOpen(false)
+      setLastSendResult({
+        status: 'sent',
+        interactionId: json.interaction?.id,
+        providerMessageId: json.interaction?.provider_message_id ?? null,
+      })
+      toast.success(
+        `${followUpResult.channel} delivered (${json.interaction?.provider_message_id || 'recorded'})`
+      )
+    } catch {
+      setSendError('Network error while contacting delivery endpoint.')
+      toast.error('Network error while sending message')
+    } finally {
+      setIsSendingMessage(false)
+      setSendApprovalOpen(false)
+    }
+  }
+
+  const handleOpenWhatsAppWebFallback = async () => {
+    if (!followUpResult || isSendingMessage) return
+    setIsSendingMessage(true)
+    try {
+      const res = await fetch(`/api/crm/artists/${encodeURIComponent(artist.id)}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: 'WhatsApp',
+          recipient: recipientInput.trim(),
+          message: editableMessage.trim(),
+          approved: true,
+          fallbackMode: 'whatsapp_web',
+        }),
+      })
+      const json = (await res.json()) as {
+        whatsappWebUrl?: string
+        interaction?: InteractionRow
+        error?: string
+      }
+      if (!res.ok || !json.whatsappWebUrl) {
+        toast.error(json.error || 'Unable to prepare WhatsApp Web link.')
+        return
+      }
+      if (json.interaction) {
+        onInteractionsChange([json.interaction, ...interactions])
+      }
+      setLastSendResult({
+        status: 'opened_fallback',
+        interactionId: json.interaction?.id,
+      })
+      window.open(json.whatsappWebUrl, '_blank', 'noopener,noreferrer')
+      toast.info('Opened WhatsApp Web draft (manual send required — delivery not confirmed by API)')
+    } catch {
+      toast.error('Failed to log WhatsApp Web fallback.')
+    } finally {
+      setIsSendingMessage(false)
+    }
+  }
+
   const handleCreateInteraction = (e: React.FormEvent) => {
     e.preventDefault()
     setInteractionError(null)
-    setInteractionSuccess(null)
 
     startTransition(async () => {
       const res = await createArtistInteractionAction({
@@ -314,6 +463,7 @@ export default function ArtistDetailWorkspace({
       })
       if (res.error) {
         setInteractionError(res.error)
+        toast.error(res.error)
         return
       }
       if (res.interaction) {
@@ -321,8 +471,7 @@ export default function ArtistDetailWorkspace({
       }
       setInteractionNotes('')
       setFollowUpDate('')
-      setInteractionSuccess('Interaction logged to artist timeline.')
-      setTimeout(() => setInteractionSuccess(null), 3000)
+      toast.success('Interaction logged to artist timeline')
     })
   }
 
@@ -345,6 +494,7 @@ export default function ArtistDetailWorkspace({
       })
       if (res.error) {
         setInteractionError(res.error)
+        toast.error(res.error)
         return
       }
       if (res.interaction) {
@@ -353,6 +503,7 @@ export default function ArtistDetailWorkspace({
         )
       }
       setEditingInteractionId(null)
+      toast.success('Interaction entry updated')
     })
   }
 
@@ -378,13 +529,18 @@ export default function ArtistDetailWorkspace({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs animate-fade-in">
-      <div className="relative flex h-full w-full max-w-4xl flex-col border-l border-border-default bg-bg-primary shadow-2xl overflow-hidden">
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <SheetContent side="right" className="w-full max-w-4xl p-0 bg-bg-primary">
         {/* Top Artist Header */}
-        <div className="border-b border-border-subtle bg-bg-secondary px-6 py-5">
+        <div className="border-b border-border-subtle bg-bg-secondary px-5 py-5 pr-12 sm:px-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600/20 border border-accent-600/30 text-base font-bold text-accent-400">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex size-12 shrink-0 items-center justify-center rounded-full border border-accent-600/30 bg-accent-600/15 font-mono text-sm font-bold text-accent-400">
                 {artist.name
                   .split(' ')
                   .map((w) => w[0])
@@ -392,194 +548,186 @@ export default function ArtistDetailWorkspace({
                   .slice(0, 2)
                   .toUpperCase()}
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-xl font-bold text-text-primary">{artist.name}</h2>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                      artist.status === 'active'
-                        ? 'bg-accent-600/15 text-accent-300 border border-accent-600/30'
-                        : artist.status === 'new'
-                        ? 'bg-magenta/15 text-rose border border-magenta/30'
-                        : 'bg-bg-elevated text-text-muted border border-border-default'
-                    }`}
-                  >
-                    {artist.status || 'new'}
-                  </span>
-                  {artist.profile_id && (
-                    <span className="rounded-full bg-accent-600/20 border border-accent-600/30 px-2 py-0.5 text-[10px] font-semibold text-accent-400 uppercase tracking-wider">
-                      Portal Linked
-                    </span>
-                  )}
+                  <SheetTitle className="text-lg font-semibold tracking-tight text-text-primary truncate">
+                    {artist.name}
+                  </SheetTitle>
+                  <StatusBadge status={artist.status || 'new'} />
+                  {artist.profile_id && <Badge variant="gold">Portal Linked</Badge>}
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-secondary">
+                <SheetDescription className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
                   <span>{artist.genre || 'General Genre'}</span>
-                  {artist.email && <span>• {artist.email}</span>}
-                  {artist.phone && <span>• {artist.phone}</span>}
-                </div>
+                  {artist.email && <span>· {artist.email}</span>}
+                  {artist.phone && <span className="font-mono">· {artist.phone}</span>}
+                </SheetDescription>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {isStaff && (
-                <>
-                  <button
-                    onClick={() => onEditArtist(artist)}
-                    className="rounded-lg border border-border-default bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-primary hover:border-accent-500/40 transition-colors cursor-pointer"
+            {isStaff && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button size="xs" variant="secondary" onClick={() => onEditArtist(artist)}>
+                  <PencilSimple weight="bold" className="size-3.5" />
+                  Edit
+                </Button>
+                {artist.profile_id && isOwnerOrAdmin && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onUnlinkPortal(artist.id, artist.name)}
+                    className="border-status-warning/30 text-status-warning hover:bg-status-warning/10"
                   >
-                    Edit Artist
-                  </button>
-                  {artist.profile_id && isOwnerOrAdmin && (
-                    <button
-                      onClick={() => onUnlinkPortal(artist.id, artist.name)}
-                      className="rounded-lg border border-accent-700/30 bg-accent-700/10 px-3 py-1.5 text-xs font-medium text-accent-400 hover:bg-accent-700/20 transition-colors cursor-pointer"
-                    >
-                      Unlink Portal
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      onDeleteArtist(artist.id, artist.name)
-                    }}
-                    className="rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-1.5 text-xs font-medium text-status-error hover:bg-status-error/20 transition-colors cursor-pointer"
-                  >
-                    Delete
-                  </button>
-                </>
-              )}
-              <button
-                onClick={onClose}
-                aria-label="Close artist workspace"
-                className="ml-1 rounded-lg border border-border-default bg-bg-primary p-1.5 text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
+                    <LinkBreak weight="bold" className="size-3.5" />
+                    Unlink
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="destructive"
+                  onClick={() => onDeleteArtist(artist.id, artist.name)}
+                >
+                  <Trash weight="bold" className="size-3.5" />
+                  Delete
+                </Button>
+              </div>
+            )}
           </div>
 
           {/* Grounded CRM Summary Strip */}
           <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-lg border border-border-subtle bg-bg-primary/70 px-3 py-2">
-              <span className="text-[10px] uppercase tracking-wider text-text-tertiary">Bookings</span>
-              <p className="mt-0.5 text-sm font-bold text-text-primary">
+            <div className="rounded-lg border border-border-subtle bg-bg-surface/65 px-3 py-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                Bookings
+              </span>
+              <p className="mt-0.5 font-mono text-sm font-semibold text-text-primary tabular-nums">
                 {bookings.length}{' '}
-                <span className="text-xs font-normal text-text-secondary">
+                <span className="font-sans text-xs font-normal text-text-secondary">
                   ({upcomingBookingsCount} upcoming)
                 </span>
               </p>
             </div>
-            <div className="rounded-lg border border-border-subtle bg-bg-primary/70 px-3 py-2">
-              <span className="text-[10px] uppercase tracking-wider text-text-tertiary">Projects</span>
-              <p className="mt-0.5 text-sm font-bold text-text-primary">
+            <div className="rounded-lg border border-border-subtle bg-bg-surface/65 px-3 py-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                Projects
+              </span>
+              <p className="mt-0.5 font-mono text-sm font-semibold text-text-primary tabular-nums">
                 {projects.length}{' '}
-                <span className="text-xs font-normal text-text-secondary">
+                <span className="font-sans text-xs font-normal text-text-secondary">
                   ({activeProjectsCount} active)
                 </span>
               </p>
             </div>
-            <div className="rounded-lg border border-border-subtle bg-bg-primary/70 px-3 py-2">
-              <span className="text-[10px] uppercase tracking-wider text-text-tertiary">Billing</span>
+            <div className="rounded-lg border border-border-subtle bg-bg-surface/65 px-3 py-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                Billing
+              </span>
               {canViewInvoices ? (
-                <p className="mt-0.5 text-sm font-bold text-text-primary">
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums">
                   {unpaidInvoices.length > 0 ? (
                     <span className="text-status-error">
-                      ₹{unpaidTotalInr.toLocaleString('en-IN')} unpaid
+                      ₹{unpaidTotalInr.toLocaleString('en-IN')} due
                     </span>
                   ) : (
-                    <span className="text-accent-400">{invoices.length} settled</span>
+                    <span className="text-status-success">{invoices.length} settled</span>
                   )}
                 </p>
               ) : (
                 <p className="mt-0.5 text-xs text-text-muted">Owner / Admin only</p>
               )}
             </div>
-            <div className="rounded-lg border border-border-subtle bg-bg-primary/70 px-3 py-2">
-              <span className="text-[10px] uppercase tracking-wider text-text-tertiary">
+            <div className="rounded-lg border border-border-subtle bg-bg-surface/65 px-3 py-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
                 Interactions
               </span>
-              <p className="mt-0.5 text-sm font-bold text-text-primary">
+              <p className="mt-0.5 font-mono text-sm font-semibold text-text-primary tabular-nums">
                 {interactions.length}{' '}
-                <span className="text-xs font-normal text-text-secondary">logged</span>
+                <span className="font-sans text-xs font-normal text-text-secondary">logged</span>
               </p>
             </div>
           </div>
 
-          {/* Workspace Sub-Navigation */}
-          <div className="mt-4 flex flex-wrap gap-2">
-            {(
-              [
-                { id: 'insights', label: 'AI Insights' },
-                { id: 'follow-up', label: 'AI Follow-up Generator' },
-                { id: 'timeline', label: `Interaction Timeline (${interactions.length})` },
-                { id: 'history', label: 'CRM Records' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === tab.id
-                    ? 'bg-accent-600/20 text-accent-400 border border-accent-600/40'
-                    : 'text-text-secondary hover:bg-bg-elevated hover:text-text-primary border border-transparent'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) =>
+              setActiveTab(v as 'insights' | 'follow-up' | 'timeline' | 'history')
+            }
+            className="mt-4"
+          >
+            <TabsList className="w-full justify-start overflow-x-auto">
+              <TabsTrigger value="insights" className="gap-1.5">
+                <Sparkle weight="fill" className="size-3.5 text-rose" />
+                AI Insights
+              </TabsTrigger>
+              <TabsTrigger value="follow-up">AI Follow-up</TabsTrigger>
+              <TabsTrigger value="timeline">Timeline ({interactions.length})</TabsTrigger>
+              <TabsTrigger value="history">CRM Records</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
 
         {/* Scrollable Workspace Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* ── TAB 1: AI INSIGHTS ────────────────────────────────────────────── */}
-          {activeTab === 'insights' && (
-            <div className="space-y-5">
-              <div className="glass-card rounded-xl border border-border-default p-5">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-bold text-text-primary">
-                        AI Artist Intelligence
-                      </h3>
-                      <span className="rounded-full border border-magenta/30 bg-magenta/15 px-2 py-0.5 text-[10px] font-semibold text-rose">
-                        Studio CRM AI
+        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) =>
+              setActiveTab(v as 'insights' | 'follow-up' | 'timeline' | 'history')
+            }
+          >
+            {/* ── TAB 1: AI INSIGHTS ────────────────────────────────────────── */}
+            <TabsContent value="insights" className="space-y-5">
+              <Card>
+                <CardContent className="p-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold text-text-primary">
+                          AI Artist Intelligence
+                        </h3>
+                        <Badge variant="magenta">Grounded AI</Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-text-secondary">
+                        Analyzes verified bookings, projects, invoices, and interactions for{' '}
+                        <strong className="text-text-primary">{artist.name}</strong> in{' '}
+                        {studioName}.
+                      </p>
+                    </div>
+
+                    <Button
+                      onClick={handleGenerateInsights}
+                      disabled={insightsLoading}
+                      className="shrink-0"
+                    >
+                      {insightsLoading ? (
+                        <>
+                          <SpinnerGap weight="bold" className="size-4 animate-spin" />
+                          Analyzing CRM Records...
+                        </>
+                      ) : insights ? (
+                        <>
+                          <ArrowsClockwise weight="bold" className="size-4" />
+                          Regenerate Insights
+                        </>
+                      ) : (
+                        <>
+                          <Sparkle weight="fill" className="size-4" />
+                          Generate Insights
+                        </>
+                      )}
+                    </Button>
+                  </div>
+
+                  {insights && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-[11px] text-text-muted">
+                      <span className="font-mono">
+                        Generated {formatTimestamp(insights.generatedAt)}
+                      </span>
+                      <span>
+                        AI synthesis based solely on verified database facts — review before outreach
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-text-secondary">
-                      Analyzes verified bookings, projects, invoices, and logged interactions for{' '}
-                      <strong className="text-text-primary">{artist.name}</strong> in {studioName}.
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={handleGenerateInsights}
-                    disabled={insightsLoading}
-                    className="shrink-0 rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-500 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {insightsLoading ? (
-                      <>
-                        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent" />
-                        Analyzing CRM Data...
-                      </>
-                    ) : insights ? (
-                      'Regenerate Insights'
-                    ) : (
-                      'Generate Insights'
-                    )}
-                  </button>
-                </div>
-
-                {insights && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-[11px] text-text-tertiary">
-                    <span>Generated at {formatTimestamp(insights.generatedAt)}</span>
-                    <span className="text-text-warm">
-                      AI summary grounded in database records — verify details before outreach
-                    </span>
-                  </div>
-                )}
-              </div>
+                  )}
+                </CardContent>
+              </Card>
 
               {insightsError && (
                 <AiErrorBanner
@@ -590,49 +738,55 @@ export default function ArtistDetailWorkspace({
                 />
               )}
 
-              {!insights && !insightsLoading && !insightsError && (
-                <div className="glass-card rounded-xl border border-dashed border-border-default p-10 text-center">
-                  <p className="text-sm font-semibold text-text-primary">
-                    Ready to analyze {artist.name}
-                  </p>
-                  <p className="mx-auto mt-1.5 max-w-md text-xs text-text-secondary leading-relaxed">
-                    Click <strong className="text-accent-400">Generate Insights</strong> to produce a
-                    relationship summary, engagement status, business opportunities, next actions, and
-                    retention checks using only verified CRM records.
-                  </p>
+              {insightsLoading && !insights && (
+                <div className="space-y-4">
+                  <Card>
+                    <CardContent className="p-5 space-y-3">
+                      <Skeleton className="h-4 w-40" />
+                      <Skeleton className="h-16 w-full" />
+                    </CardContent>
+                  </Card>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <Skeleton className="h-36 w-full rounded-xl" />
+                    <Skeleton className="h-36 w-full rounded-xl" />
+                  </div>
                 </div>
               )}
 
-              {insights && (
-                <div className="space-y-4 animate-fade-in">
-                  {/* Relationship Summary & Engagement */}
-                  <div className="glass-card rounded-xl border border-border-default p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-text-tertiary">
-                        Relationship Summary
-                      </h4>
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                          ENGAGEMENT_BADGE_STYLES[insights.engagementStatus]
-                        }`}
-                      >
-                        Engagement: {insights.engagementStatus}
-                      </span>
-                    </div>
-                    <p className="text-sm text-text-primary leading-relaxed">
-                      {insights.relationshipSummary}
-                    </p>
-                    <div className="rounded-lg border border-border-subtle bg-bg-primary/60 p-3">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary block">
-                        Current Engagement Assessment
-                      </span>
-                      <p className="mt-1 text-xs text-text-warm leading-relaxed">
-                        {insights.engagementSummary}
-                      </p>
-                    </div>
-                  </div>
+              {!insights && !insightsLoading && !insightsError && (
+                <EmptyState
+                  icon={<Sparkle weight="duotone" className="size-6 text-rose" />}
+                  title={`Ready to analyze ${artist.name}`}
+                  description="Generate a relationship summary, engagement status, business opportunities, next actions, and retention checks from verified CRM records."
+                />
+              )}
 
-                  {/* 4 Insight Quadrants */}
+              {insights && (
+                <FadeIn className="space-y-4">
+                  <Card>
+                    <CardContent className="p-5 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                          AI Relationship Summary
+                        </span>
+                        <Badge variant={ENGAGEMENT_BADGE_VARIANT[insights.engagementStatus]}>
+                          Engagement: {insights.engagementStatus}
+                        </Badge>
+                      </div>
+                      <p className="text-sm leading-relaxed text-text-primary">
+                        {insights.relationshipSummary}
+                      </p>
+                      <div className="rounded-lg border border-border-subtle bg-bg-surface/70 p-3">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                          Engagement Assessment
+                        </span>
+                        <p className="mt-1 text-xs leading-relaxed text-text-secondary">
+                          {insights.engagementSummary}
+                        </p>
+                      </div>
+                    </CardContent>
+                  </Card>
+
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <InsightListCard
                       title="Important Observations"
@@ -641,9 +795,9 @@ export default function ArtistDetailWorkspace({
                       accentClass="text-accent-400"
                     />
                     <InsightListCard
-                      title="Potential Business Opportunities"
+                      title="Business Opportunities"
                       items={insights.businessOpportunities}
-                      emptyText="Insufficient booking/project history for upsell opportunities."
+                      emptyText="Insufficient booking or project history for upsell opportunities."
                       accentClass="text-accent-300"
                     />
                     <InsightListCard
@@ -661,165 +815,146 @@ export default function ArtistDetailWorkspace({
                   </div>
 
                   {insights.insufficientDataNotes.length > 0 && (
-                    <div className="rounded-xl border border-accent-700/30 bg-accent-700/10 p-4">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-accent-400">
-                        Data Completeness & Insufficient Data Notes
+                    <div className="rounded-xl border border-status-warning/30 bg-status-warning/8 p-4">
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-status-warning">
+                        Data Completeness Notes
                       </h4>
-                      <ul className="mt-2 space-y-1 text-xs text-text-warm list-disc list-inside">
+                      <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-text-secondary">
                         {insights.insufficientDataNotes.map((note, idx) => (
                           <li key={idx}>{note}</li>
                         ))}
                       </ul>
                     </div>
                   )}
-                </div>
+                </FadeIn>
               )}
-            </div>
-          )}
+            </TabsContent>
 
-          {/* ── TAB 2: AI FOLLOW-UP GENERATOR ─────────────────────────────────── */}
-          {activeTab === 'follow-up' && (
-            <div className="space-y-5">
-              <div className="glass-card rounded-xl border border-border-default p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* ── TAB 2: AI FOLLOW-UP GENERATOR ─────────────────────────────── */}
+            <TabsContent value="follow-up" className="space-y-5">
+              <Card>
+                <CardContent className="p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-text-primary">
+                        AI Follow-up Message Generator
+                      </h3>
+                      <p className="mt-0.5 text-xs text-text-secondary">
+                        Draft editable WhatsApp or Email outreach grounded in verified CRM history.
+                        Messages are never sent automatically.
+                      </p>
+                    </div>
+                    <Badge variant="gold">Human Review Required</Badge>
+                  </div>
+
                   <div>
-                    <h3 className="text-base font-bold text-text-primary">
-                      AI Follow-up Message Generator
-                    </h3>
-                    <p className="mt-0.5 text-xs text-text-secondary">
-                      Draft editable WhatsApp or Email outreach grounded in {artist.name}&apos;s CRM
-                      data. Nothing is sent automatically.
-                    </p>
+                    <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                      Quick Purpose Presets
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PURPOSE_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPurpose(preset)}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                            purpose === preset
+                              ? 'border-accent-600/40 bg-accent-600/18 text-accent-400'
+                              : 'border-border-default bg-bg-surface text-text-secondary hover:text-text-primary'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <span className="rounded-full border border-accent-600/30 bg-accent-600/10 px-2.5 py-0.5 text-[10px] font-semibold text-accent-400">
-                    Manual Review Required
-                  </span>
-                </div>
 
-                {/* Preset Chips */}
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
-                    Quick Purpose Presets
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PURPOSE_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setPurpose(preset)}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer border ${
-                          purpose === preset
-                            ? 'bg-accent-600/20 text-accent-400 border-accent-600/40'
-                            : 'bg-bg-elevated text-text-secondary border-border-default hover:text-text-primary'
-                        }`}
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <div>
+                      <FieldLabel htmlFor="followup-purpose" required>
+                        Communication Purpose
+                      </FieldLabel>
+                      <Input
+                        id="followup-purpose"
+                        type="text"
+                        value={purpose}
+                        onChange={(e) => setPurpose(e.target.value)}
+                        placeholder="e.g. Booking Check-in"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel htmlFor="followup-tone">Preferred Tone</FieldLabel>
+                      <FormSelect
+                        id="followup-tone"
+                        value={tone}
+                        onChange={(e) => setTone(e.target.value as FollowUpTone)}
                       >
-                        {preset}
-                      </button>
-                    ))}
+                        {VALID_FOLLOW_UP_TONES.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </FormSelect>
+                    </div>
+                    <div>
+                      <FieldLabel htmlFor="followup-channel">Channel</FieldLabel>
+                      <FormSelect
+                        id="followup-channel"
+                        value={channel}
+                        onChange={(e) => setChannel(e.target.value as FollowUpChannel)}
+                      >
+                        {VALID_FOLLOW_UP_CHANNELS.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </FormSelect>
+                    </div>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="sm:col-span-1">
-                    <label
-                      htmlFor="followup-purpose"
-                      className="mb-1 block text-xs font-medium text-text-secondary"
-                    >
-                      Communication Purpose *
-                    </label>
-                    <input
-                      id="followup-purpose"
-                      type="text"
-                      value={purpose}
-                      onChange={(e) => setPurpose(e.target.value)}
-                      placeholder="e.g. Booking Check-in"
-                      className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
+                  <div>
+                    <FieldLabel htmlFor="followup-context">
+                      Context / Reason for Contacting (Optional)
+                    </FieldLabel>
+                    <Textarea
+                      id="followup-context"
+                      rows={2}
+                      value={followUpContext}
+                      onChange={(e) => setFollowUpContext(e.target.value)}
+                      placeholder="e.g. Checking whether they want to book Studio A for vocal overdubs next week."
+                      className="min-h-[68px]"
                     />
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="followup-tone"
-                      className="mb-1 block text-xs font-medium text-text-secondary"
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-text-muted">
+                      Grounded strictly in verified database facts — no invented quotes or commitments.
+                    </span>
+                    <Button
+                      type="button"
+                      onClick={handleGenerateFollowUp}
+                      disabled={followUpLoading}
                     >
-                      Preferred Tone
-                    </label>
-                    <select
-                      id="followup-tone"
-                      value={tone}
-                      onChange={(e) => setTone(e.target.value as FollowUpTone)}
-                      className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                    >
-                      {VALID_FOLLOW_UP_TONES.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
+                      {followUpLoading ? (
+                        <>
+                          <SpinnerGap weight="bold" className="size-4 animate-spin" />
+                          Drafting Message...
+                        </>
+                      ) : followUpResult ? (
+                        <>
+                          <ArrowsClockwise weight="bold" className="size-4" />
+                          Regenerate Message
+                        </>
+                      ) : (
+                        <>
+                          <Sparkle weight="fill" className="size-4" />
+                          Generate Message
+                        </>
+                      )}
+                    </Button>
                   </div>
-
-                  <div>
-                    <label
-                      htmlFor="followup-channel"
-                      className="mb-1 block text-xs font-medium text-text-secondary"
-                    >
-                      Channel
-                    </label>
-                    <select
-                      id="followup-channel"
-                      value={channel}
-                      onChange={(e) => setChannel(e.target.value as FollowUpChannel)}
-                      className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                    >
-                      {VALID_FOLLOW_UP_CHANNELS.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="followup-context"
-                    className="mb-1 block text-xs font-medium text-text-secondary"
-                  >
-                    Context / Reason for Contacting (Optional)
-                  </label>
-                  <textarea
-                    id="followup-context"
-                    rows={2}
-                    value={followUpContext}
-                    onChange={(e) => setFollowUpContext(e.target.value)}
-                    placeholder="e.g. Checking whether they want to book Studio A for vocal overdubs next week."
-                    className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:border-accent-500 focus:outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <span className="text-[11px] text-text-tertiary">
-                    AI uses only verified CRM facts — never invents pricing, promises, or past talks.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleGenerateFollowUp}
-                    disabled={followUpLoading}
-                    className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-500 disabled:opacity-50 flex items-center gap-2 cursor-pointer"
-                  >
-                    {followUpLoading ? (
-                      <>
-                        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-bg-primary border-t-transparent" />
-                        Drafting Message...
-                      </>
-                    ) : followUpResult ? (
-                      'Regenerate Message'
-                    ) : (
-                      'Generate Message'
-                    )}
-                  </button>
-                </div>
-              </div>
+                </CardContent>
+              </Card>
 
               {followUpError && (
                 <AiErrorBanner
@@ -831,442 +966,526 @@ export default function ArtistDetailWorkspace({
               )}
 
               {followUpResult && (
-                <div className="glass-card rounded-xl border border-border-default p-5 space-y-4 animate-fade-in">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-text-primary">
-                        Editable {followUpResult.channel} Draft
-                      </span>
-                      <span className="rounded-full bg-bg-elevated border border-border-default px-2 py-0.5 text-[10px] text-text-secondary">
-                        {followUpResult.tone}
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-text-tertiary">
-                      Generated {formatTimestamp(followUpResult.generatedAt)}
-                    </span>
-                  </div>
+                <FadeIn>
+                  <Card>
+                    <CardContent className="p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-text-primary">
+                            Editable {followUpResult.channel} Draft
+                          </span>
+                          <Badge variant="default">{followUpResult.tone}</Badge>
+                        </div>
+                        <span className="font-mono text-[11px] text-text-muted">
+                          {formatTimestamp(followUpResult.generatedAt)}
+                        </span>
+                      </div>
 
-                  {followUpResult.channel === 'Email' && (
-                    <div>
-                      <label
-                        htmlFor="draft-subject"
-                        className="mb-1 block text-xs font-medium text-text-secondary"
-                      >
-                        Email Subject
-                      </label>
-                      <input
-                        id="draft-subject"
-                        type="text"
-                        value={editableSubject}
-                        onChange={(e) => setEditableSubject(e.target.value)}
-                        className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                      />
-                    </div>
-                  )}
+                      <div>
+                        <FieldLabel htmlFor="draft-recipient" required>
+                          {followUpResult.channel === 'Email'
+                            ? 'Recipient Email Address'
+                            : 'Recipient WhatsApp Phone (E.164, e.g. +919876543210)'}
+                        </FieldLabel>
+                        <Input
+                          id="draft-recipient"
+                          type={followUpResult.channel === 'Email' ? 'email' : 'tel'}
+                          value={recipientInput}
+                          onChange={(e) => setRecipientInput(e.target.value)}
+                          placeholder={
+                            followUpResult.channel === 'Email'
+                              ? 'artist@example.com'
+                              : '+919876543210'
+                          }
+                          className="font-mono text-xs"
+                        />
+                      </div>
 
-                  <div>
-                    <label
-                      htmlFor="draft-body"
-                      className="mb-1 block text-xs font-medium text-text-secondary"
-                    >
-                      Message Body (Editable)
-                    </label>
-                    <textarea
-                      id="draft-body"
-                      rows={8}
-                      value={editableMessage}
-                      onChange={(e) => setEditableMessage(e.target.value)}
-                      className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2.5 text-sm text-text-primary leading-relaxed focus:border-accent-500 focus:outline-none"
-                    />
-                  </div>
+                      {followUpResult.channel === 'Email' && (
+                        <div>
+                          <FieldLabel htmlFor="draft-subject">Email Subject</FieldLabel>
+                          <Input
+                            id="draft-subject"
+                            type="text"
+                            value={editableSubject}
+                            onChange={(e) => setEditableSubject(e.target.value)}
+                          />
+                        </div>
+                      )}
 
-                  {followUpResult.groundedNotes.length > 0 && (
-                    <div className="rounded-lg border border-border-subtle bg-bg-primary/60 p-3">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary block">
-                        CRM Facts Referenced
-                      </span>
-                      <ul className="mt-1 space-y-0.5 text-xs text-text-secondary list-disc list-inside">
-                        {followUpResult.groundedNotes.map((note, idx) => (
-                          <li key={idx}>{note}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                      <div>
+                        <FieldLabel htmlFor="draft-body">Message Body (Editable)</FieldLabel>
+                        <Textarea
+                          id="draft-body"
+                          rows={7}
+                          value={editableMessage}
+                          onChange={(e) => setEditableMessage(e.target.value)}
+                        />
+                      </div>
 
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleGenerateFollowUp}
-                      disabled={followUpLoading}
-                      className="rounded-lg border border-border-default bg-bg-elevated px-3.5 py-2 text-xs font-medium text-text-primary hover:border-accent-500/40 disabled:opacity-50 cursor-pointer"
-                    >
-                      Regenerate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCopyMessage}
-                      className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-500 cursor-pointer"
-                    >
-                      {copiedState === 'copied' ? 'Copied to Clipboard ✓' : 'Copy to Clipboard'}
-                    </button>
-                  </div>
-                </div>
+                      {followUpResult.groundedNotes.length > 0 && (
+                        <div className="rounded-lg border border-border-subtle bg-bg-surface/70 p-3">
+                          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                            <DatabaseIcon weight="duotone" className="size-3.5 text-accent-400" />
+                            Verified CRM Facts Referenced
+                          </div>
+                          <ul className="mt-1.5 list-inside list-disc space-y-0.5 text-xs text-text-secondary">
+                            {followUpResult.groundedNotes.map((note, idx) => (
+                              <li key={idx}>{note}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {sendError && (
+                        <div className="rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error space-y-2">
+                          <p>{sendError}</p>
+                          <div className="flex flex-wrap gap-2">
+                            {lastSendResult?.status === 'failed' && lastSendResult.interactionId && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="secondary"
+                                disabled={isSendingMessage}
+                                onClick={() => executeApprovedSend(lastSendResult.interactionId)}
+                              >
+                                <ArrowsClockwise className="size-3.5" />
+                                Retry Send
+                              </Button>
+                            )}
+                            {whatsappFallbackUrl && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={isSendingMessage}
+                                onClick={handleOpenWhatsAppWebFallback}
+                              >
+                                <ArrowSquareOut className="size-3.5" />
+                                Open WhatsApp Web (Manual Fallback)
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {lastSendResult?.status === 'sent' && (
+                        <div className="rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-xs text-status-success">
+                          Sent via {followUpResult.channel}. Provider Message ID:{' '}
+                          <span className="font-mono">{lastSendResult.providerMessageId}</span>
+                        </div>
+                      )}
+
+                      {lastSendResult?.status === 'opened_fallback' && (
+                        <div className="rounded-lg border border-status-warning/30 bg-status-warning/10 p-3 text-xs text-status-warning">
+                          Opened in WhatsApp Web for manual sending. Cloud delivery was not performed.
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={handleGenerateFollowUp}
+                          disabled={followUpLoading || isSendingMessage}
+                        >
+                          <ArrowsClockwise weight="bold" className="size-3.5" />
+                          Regenerate
+                        </Button>
+                        <Button type="button" variant="outline" onClick={handleCopyMessage}>
+                          {copiedState === 'copied' ? (
+                            <>
+                              <Check weight="bold" className="size-3.5" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy weight="bold" className="size-3.5" />
+                              Copy
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          disabled={
+                            isSendingMessage ||
+                            !editableMessage.trim() ||
+                            !recipientInput.trim() ||
+                            lastSendResult?.status === 'sent'
+                          }
+                          onClick={() => setSendApprovalOpen(true)}
+                        >
+                          <PaperPlaneTilt weight="bold" className="size-3.5" />
+                          {lastSendResult?.status === 'sent'
+                            ? 'Approved & Sent'
+                            : `Approve & Send ${followUpResult.channel}`}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </FadeIn>
               )}
-            </div>
-          )}
+            </TabsContent>
 
-          {/* ── TAB 3: INTERACTION TIMELINE ───────────────────────────────────── */}
-          {activeTab === 'timeline' && (
-            <div className="space-y-5">
+            {/* ── TAB 3: INTERACTION TIMELINE ───────────────────────────────── */}
+            <TabsContent value="timeline" className="space-y-5">
               {!interactionsAvailable && (
-                <div className="rounded-xl border border-accent-700/40 bg-accent-700/10 p-4 text-xs text-accent-400">
+                <div className="rounded-xl border border-status-warning/35 bg-status-warning/10 p-4 text-xs text-status-warning">
                   <strong>Database Migration Pending:</strong> The{' '}
-                  <code>artist_interactions</code> table has not been applied to your Supabase
-                  database yet. Apply{' '}
-                  <code>supabase/migrations/20261208120000_create_artist_interactions.sql</code> to
-                  enable saving interaction history.
+                  <code className="font-mono">artist_interactions</code> table is not applied yet.
+                  Run{' '}
+                  <code className="font-mono">
+                    supabase/migrations/20261208120000_create_artist_interactions.sql
+                  </code>{' '}
+                  to persist interaction history.
                 </div>
               )}
 
               {isStaff && (
-                <form
-                  onSubmit={handleCreateInteraction}
-                  className="glass-card rounded-xl border border-border-default p-5 space-y-4"
-                >
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-text-primary">Log New Interaction</h3>
-                    <span className="text-[11px] text-text-tertiary">
-                      Feeds directly into AI Insights
-                    </span>
-                  </div>
+                <Card>
+                  <CardContent className="p-5">
+                    <form onSubmit={handleCreateInteraction} className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-semibold text-text-primary">
+                          Log New Interaction
+                        </h3>
+                        <span className="text-[11px] text-text-muted">
+                          Feeds directly into AI Insights
+                        </span>
+                      </div>
 
-                  {interactionError && (
-                    <div className="rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
-                      {interactionError}
-                    </div>
-                  )}
+                      {interactionError && (
+                        <div className="rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
+                          {interactionError}
+                        </div>
+                      )}
 
-                  {interactionSuccess && (
-                    <div className="rounded-lg border border-accent-600/30 bg-accent-600/10 p-3 text-xs text-accent-300">
-                      {interactionSuccess}
-                    </div>
-                  )}
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                        <div>
+                          <FieldLabel htmlFor="interaction-type">Interaction Type</FieldLabel>
+                          <FormSelect
+                            id="interaction-type"
+                            value={interactionType}
+                            onChange={(e) => setInteractionType(e.target.value as InteractionType)}
+                          >
+                            <option value="call">Phone Call</option>
+                            <option value="meeting">Studio Meeting</option>
+                            <option value="whatsapp">WhatsApp Message</option>
+                            <option value="email">Email</option>
+                            <option value="note">General Note</option>
+                          </FormSelect>
+                        </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="interaction-type"
-                        className="mb-1 block text-xs font-medium text-text-secondary"
-                      >
-                        Interaction Type
-                      </label>
-                      <select
-                        id="interaction-type"
-                        value={interactionType}
-                        onChange={(e) => setInteractionType(e.target.value as InteractionType)}
-                        className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                      >
-                        <option value="call">Phone Call</option>
-                        <option value="meeting">Studio Meeting</option>
-                        <option value="whatsapp">WhatsApp Message</option>
-                        <option value="email">Email</option>
-                        <option value="note">General Note</option>
-                      </select>
-                    </div>
+                        <div>
+                          <FieldLabel htmlFor="interaction-followup-date">
+                            Follow-up Date (Optional)
+                          </FieldLabel>
+                          <Input
+                            id="interaction-followup-date"
+                            type="date"
+                            value={followUpDate}
+                            onChange={(e) => setFollowUpDate(e.target.value)}
+                          />
+                        </div>
+                      </div>
 
-                    <div>
-                      <label
-                        htmlFor="interaction-followup-date"
-                        className="mb-1 block text-xs font-medium text-text-secondary"
-                      >
-                        Follow-up Date (Optional)
-                      </label>
-                      <input
-                        id="interaction-followup-date"
-                        type="date"
-                        value={followUpDate}
-                        onChange={(e) => setFollowUpDate(e.target.value)}
-                        className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                      />
-                    </div>
-                  </div>
+                      <div>
+                        <FieldLabel htmlFor="interaction-notes" required>
+                          Interaction Summary / Notes
+                        </FieldLabel>
+                        <Textarea
+                          id="interaction-notes"
+                          rows={3}
+                          required
+                          value={interactionNotes}
+                          onChange={(e) => setInteractionNotes(e.target.value)}
+                          placeholder="Record discussion summary, requirements, or next steps..."
+                        />
+                      </div>
 
-                  <div>
-                    <label
-                      htmlFor="interaction-notes"
-                      className="mb-1 block text-xs font-medium text-text-secondary"
-                    >
-                      Interaction Summary / Notes *
-                    </label>
-                    <textarea
-                      id="interaction-notes"
-                      rows={3}
-                      required
-                      value={interactionNotes}
-                      onChange={(e) => setInteractionNotes(e.target.value)}
-                      placeholder="Record discussion summary, requirements, or next steps..."
-                      className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:border-accent-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={isMutating || !interactionsAvailable}
-                      className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-500 disabled:opacity-50 cursor-pointer"
-                    >
-                      {isMutating ? 'Saving...' : '+ Add to Timeline'}
-                    </button>
-                  </div>
-                </form>
+                      <div className="flex justify-end">
+                        <Button type="submit" disabled={isMutating || !interactionsAvailable}>
+                          <Plus weight="bold" className="size-3.5" />
+                          {isMutating ? 'Saving...' : 'Add to Timeline'}
+                        </Button>
+                      </div>
+                    </form>
+                  </CardContent>
+                </Card>
               )}
 
-              {/* Timeline List */}
               {interactions.length === 0 ? (
-                <div className="glass-card rounded-xl border border-dashed border-border-default p-10 text-center">
-                  <p className="text-sm font-semibold text-text-primary">No interactions logged yet</p>
-                  <p className="mt-1 text-xs text-text-secondary">
-                    Log calls, studio meetings, WhatsApp updates, or follow-up reminders above.
-                  </p>
-                </div>
+                <EmptyState
+                  title="No interactions logged yet"
+                  description="Log calls, studio meetings, WhatsApp updates, or follow-up dates above."
+                />
               ) : (
                 <div className="space-y-3">
                   {interactions.map((item) => {
                     const meta = INTERACTION_TYPE_META[item.interaction_type]
                     const canDelete =
-                      isOwnerOrAdmin || (Boolean(currentUserId) && item.created_by === currentUserId)
+                      isOwnerOrAdmin ||
+                      (Boolean(currentUserId) && item.created_by === currentUserId)
                     const isEditing = editingInteractionId === item.id
 
                     return (
-                      <div
-                        key={item.id}
-                        className="glass-card rounded-xl border border-border-subtle p-4 space-y-2.5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${meta.badgeClass}`}
-                            >
-                              {meta.label}
-                            </span>
-                            {item.follow_up_date && (
-                              <span className="rounded-full border border-accent-600/30 bg-accent-600/10 px-2.5 py-0.5 text-[10px] font-semibold text-accent-400">
-                                Follow-up: {item.follow_up_date}
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-text-tertiary">
-                            {formatTimestamp(item.created_at)}
-                          </span>
-                        </div>
-
-                        {isEditing ? (
-                          <div className="space-y-3 pt-1">
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <select
-                                value={editType}
-                                onChange={(e) => setEditType(e.target.value as InteractionType)}
-                                className="rounded-lg border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs text-text-primary"
-                              >
-                                <option value="call">Phone Call</option>
-                                <option value="meeting">Studio Meeting</option>
-                                <option value="whatsapp">WhatsApp</option>
-                                <option value="email">Email</option>
-                                <option value="note">Note</option>
-                              </select>
-                              <input
-                                type="date"
-                                value={editFollowUpDate}
-                                onChange={(e) => setEditFollowUpDate(e.target.value)}
-                                className="rounded-lg border border-border-default bg-bg-elevated px-2.5 py-1.5 text-xs text-text-primary"
-                              />
-                            </div>
-                            <textarea
-                              rows={3}
-                              value={editNotes}
-                              onChange={(e) => setEditNotes(e.target.value)}
-                              className="w-full rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-xs text-text-primary"
-                            />
-                            <div className="flex justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setEditingInteractionId(null)}
-                                className="rounded-lg border border-border-default px-3 py-1 text-xs text-text-secondary cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateInteraction(item.id)}
-                                disabled={isMutating}
-                                className="rounded-lg bg-accent-600 px-3 py-1 text-xs font-semibold text-bg-primary cursor-pointer"
-                              >
-                                Save
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <p className="text-xs text-text-primary leading-relaxed whitespace-pre-wrap">
-                              {item.notes}
-                            </p>
-                            {isStaff && (
-                              <div className="flex justify-end gap-3 pt-1 text-[11px]">
-                                <button
-                                  type="button"
-                                  onClick={() => startEditingInteraction(item)}
-                                  className="text-text-secondary hover:text-text-primary cursor-pointer"
+                      <Card key={item.id}>
+                        <CardContent className="p-4 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant={meta.variant}>{meta.label}</Badge>
+                              {item.delivery_status && (
+                                <Badge
+                                  variant={
+                                    item.delivery_status === 'sent'
+                                      ? 'success'
+                                      : item.delivery_status === 'failed'
+                                        ? 'destructive'
+                                        : item.delivery_status === 'opened_fallback'
+                                          ? 'warning'
+                                          : 'default'
+                                  }
+                                  className="font-mono text-[10px]"
                                 >
-                                  Edit
-                                </button>
-                                {canDelete && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteInteraction(item.id)}
-                                    className="text-status-error/80 hover:text-status-error cursor-pointer"
-                                  >
-                                    Delete
-                                  </button>
-                                )}
+                                  {item.delivery_status === 'opened_fallback'
+                                    ? 'WhatsApp Web Opened'
+                                    : item.delivery_status}
+                                </Badge>
+                              )}
+                              {item.follow_up_date && (
+                                <Badge variant="gold" className="font-mono">
+                                  Follow-up: {item.follow_up_date}
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] text-text-muted">
+                              {formatTimestamp(item.created_at)}
+                            </span>
+                          </div>
+
+                          {isEditing ? (
+                            <div className="space-y-3 pt-1">
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <FormSelect
+                                  value={editType}
+                                  onChange={(e) => setEditType(e.target.value as InteractionType)}
+                                  className="h-8 text-xs"
+                                >
+                                  <option value="call">Phone Call</option>
+                                  <option value="meeting">Studio Meeting</option>
+                                  <option value="whatsapp">WhatsApp</option>
+                                  <option value="email">Email</option>
+                                  <option value="note">Note</option>
+                                </FormSelect>
+                                <Input
+                                  type="date"
+                                  value={editFollowUpDate}
+                                  onChange={(e) => setEditFollowUpDate(e.target.value)}
+                                  className="h-8 text-xs"
+                                />
                               </div>
-                            )}
-                          </>
-                        )}
-                      </div>
+                              <Textarea
+                                rows={3}
+                                value={editNotes}
+                                onChange={(e) => setEditNotes(e.target.value)}
+                                className="text-xs"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() => setEditingInteractionId(null)}
+                                >
+                                  Cancel
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  onClick={() => handleUpdateInteraction(item.id)}
+                                  disabled={isMutating}
+                                >
+                                  Save
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <p className="text-xs leading-relaxed whitespace-pre-wrap text-text-primary">
+                                {item.notes}
+                              </p>
+                              {isStaff && (
+                                <div className="flex justify-end gap-2 pt-1">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() => startEditingInteraction(item)}
+                                  >
+                                    Edit
+                                  </Button>
+                                  {canDelete && (
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() => handleDeleteInteraction(item.id)}
+                                      className="text-status-error hover:bg-status-error/10 hover:text-status-error"
+                                    >
+                                      Delete
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </CardContent>
+                      </Card>
                     )
                   })}
                 </div>
               )}
-            </div>
-          )}
+            </TabsContent>
 
-          {/* ── TAB 4: CRM RECORDS REFERENCE ──────────────────────────────────── */}
-          {activeTab === 'history' && (
-            <div className="space-y-5">
-              {/* Bookings */}
-              <div className="glass-card rounded-xl border border-border-subtle p-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-text-tertiary mb-3">
-                  Session Bookings ({bookings.length})
-                </h4>
-                {bookings.length === 0 ? (
-                  <p className="text-xs text-text-secondary">No bookings recorded for this artist.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {bookings.map((b) => (
-                      <div
-                        key={b.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-primary/60 px-3 py-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-medium text-text-primary">
-                            {formatTimestamp(b.start_time)}
-                          </span>
-                          {b.rooms?.name && (
-                            <span className="ml-2 text-text-secondary">• {b.rooms.name}</span>
-                          )}
-                          {b.notes && (
-                            <p className="mt-0.5 text-[11px] text-text-tertiary">{b.notes}</p>
-                          )}
-                        </div>
-                        <span className="rounded-full border border-border-default bg-bg-elevated px-2 py-0.5 text-[10px] font-semibold uppercase text-accent-400">
-                          {b.status}
-                        </span>
-                      </div>
-                    ))}
+            {/* ── TAB 4: VERIFIED CRM RECORDS ───────────────────────────────── */}
+            <TabsContent value="history" className="space-y-4">
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
+                      Session Bookings ({bookings.length})
+                    </h4>
+                    <Badge variant="default">Verified DB</Badge>
                   </div>
-                )}
-              </div>
-
-              {/* Projects */}
-              <div className="glass-card rounded-xl border border-border-subtle p-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-text-tertiary mb-3">
-                  Projects ({projects.length})
-                </h4>
-                {projects.length === 0 ? (
-                  <p className="text-xs text-text-secondary">No projects recorded for this artist.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {projects.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-primary/60 px-3 py-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-medium text-text-primary">{p.title}</span>
-                          {p.type && <span className="ml-2 text-text-secondary">({p.type})</span>}
-                          <p className="mt-0.5 text-[11px] text-text-tertiary">
-                            Progress: {p.progress ?? 0}% • Tracks: {p.tracks ?? 1}
-                            {p.deadline ? ` • Deadline: ${p.deadline.slice(0, 10)}` : ''}
-                          </p>
-                        </div>
-                        <span className="rounded-full border border-magenta/30 bg-magenta/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-rose">
-                          {p.status || 'in-progress'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Invoices */}
-              <div className="glass-card rounded-xl border border-border-subtle p-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-text-tertiary mb-3">
-                  Invoices
-                </h4>
-                {!canViewInvoices ? (
-                  <p className="text-xs text-text-secondary">
-                    Invoice details are restricted to Studio Owners and Admins.
-                  </p>
-                ) : invoices.length === 0 ? (
-                  <p className="text-xs text-text-secondary">No invoices issued for this artist.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {invoices.map((inv) => (
-                      <div
-                        key={inv.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-primary/60 px-3 py-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-mono font-bold text-text-primary">
-                            ₹{Number(inv.amount).toLocaleString('en-IN')}
-                          </span>
-                          {inv.due_date && (
-                            <span className="ml-2 text-text-tertiary">
-                              Due: {inv.due_date.slice(0, 10)}
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                            inv.status === 'unpaid'
-                              ? 'border-status-error/30 bg-status-error/10 text-status-error'
-                              : 'border-accent-600/30 bg-accent-600/10 text-accent-300'
-                          }`}
+                  {bookings.length === 0 ? (
+                    <p className="text-xs text-text-secondary">
+                      No bookings recorded for this artist.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {bookings.map((b) => (
+                        <div
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-3 py-2 text-xs"
                         >
-                          {inv.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+                          <div>
+                            <span className="font-mono font-medium text-text-primary">
+                              {formatTimestamp(b.start_time)}
+                            </span>
+                            {b.rooms?.name && (
+                              <span className="ml-2 text-text-secondary">· {b.rooms.name}</span>
+                            )}
+                            {b.notes && (
+                              <p className="mt-0.5 text-[11px] text-text-muted">{b.notes}</p>
+                            )}
+                          </div>
+                          <StatusBadge status={b.status} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
 
-      <ConfirmDialog
-        open={pendingDeleteInteractionId !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDeleteInteractionId(null)
-        }}
-        title="Remove timeline interaction?"
-        description="This deletes the logged interaction entry from the artist timeline."
-        confirmLabel="Remove Entry"
-        isPending={isMutating}
-        onConfirm={confirmDeleteInteraction}
-      />
-    </div>
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
+                    Production Projects ({projects.length})
+                  </h4>
+                  {projects.length === 0 ? (
+                    <p className="text-xs text-text-secondary">
+                      No projects recorded for this artist.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {projects.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-medium text-text-primary">{p.title}</span>
+                            {p.type && (
+                              <span className="ml-2 text-text-secondary">({p.type})</span>
+                            )}
+                            <p className="mt-0.5 font-mono text-[11px] text-text-muted">
+                              Progress: {p.progress ?? 0}% · Tracks: {p.tracks ?? 1}
+                              {p.deadline ? ` · Deadline: ${p.deadline.slice(0, 10)}` : ''}
+                            </p>
+                          </div>
+                          <StatusBadge status={p.status || 'in-progress'} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardContent className="p-4 space-y-3">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
+                    Billing &amp; Invoices
+                  </h4>
+                  {!canViewInvoices ? (
+                    <p className="text-xs text-text-secondary">
+                      Invoice details are restricted to Studio Owners and Admins.
+                    </p>
+                  ) : invoices.length === 0 ? (
+                    <p className="text-xs text-text-secondary">
+                      No invoices issued for this artist.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {invoices.map((inv) => (
+                        <div
+                          key={inv.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-mono font-semibold text-text-primary tabular-nums">
+                              ₹{Number(inv.amount).toLocaleString('en-IN')}
+                            </span>
+                            {inv.due_date && (
+                              <span className="ml-2 font-mono text-[11px] text-text-muted">
+                                Due {inv.due_date.slice(0, 10)}
+                              </span>
+                            )}
+                          </div>
+                          <StatusBadge status={inv.status} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </div>
+
+        <ConfirmDialog
+          open={pendingDeleteInteractionId !== null}
+          onOpenChange={(open) => {
+            if (!open) setPendingDeleteInteractionId(null)
+          }}
+          title="Remove timeline interaction?"
+          description="This deletes the logged interaction entry from the artist timeline."
+          confirmLabel="Remove Entry"
+          isPending={isMutating}
+          onConfirm={confirmDeleteInteraction}
+        />
+
+        <ConfirmDialog
+          open={sendApprovalOpen}
+          onOpenChange={setSendApprovalOpen}
+          title={`Approve & send ${followUpResult?.channel || ''} message?`}
+          description={`Confirm sending to ${recipientInput.trim()}. Messages are never sent automatically without staff approval.`}
+          confirmLabel="Approve & Send"
+          variant="default"
+          isPending={isSendingMessage}
+          onConfirm={() => executeApprovedSend()}
+        />
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -1282,20 +1501,24 @@ function InsightListCard({
   accentClass: string
 }) {
   return (
-    <div className="glass-card rounded-xl border border-border-subtle p-4 space-y-2.5">
-      <h4 className={`text-xs font-bold uppercase tracking-wider ${accentClass}`}>{title}</h4>
-      {items.length === 0 ? (
-        <p className="text-xs text-text-secondary italic">{emptyText}</p>
-      ) : (
-        <ul className="space-y-1.5 text-xs text-text-primary leading-relaxed">
-          {items.map((item, idx) => (
-            <li key={idx} className="flex items-start gap-2">
-              <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-current ${accentClass}`} />
-              <span>{item}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <Card>
+      <CardContent className="p-4 space-y-2.5">
+        <h4 className={`text-[11px] font-semibold uppercase tracking-wider ${accentClass}`}>
+          {title}
+        </h4>
+        {items.length === 0 ? (
+          <p className="text-xs italic text-text-secondary">{emptyText}</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs leading-relaxed text-text-primary">
+            {items.map((item, idx) => (
+              <li key={idx} className="flex items-start gap-2">
+                <span className={`mt-1.5 size-1.5 shrink-0 rounded-full bg-current ${accentClass}`} />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   )
 }

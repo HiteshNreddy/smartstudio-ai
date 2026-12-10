@@ -9,6 +9,13 @@ import {
   assertStudioRole,
 } from '@/lib/supabase/auth'
 import type { Database, ProjectStatus } from '@/lib/supabase/database.types'
+import {
+  buildDeliverableStoragePath,
+  isValidUuidString,
+  validateDeliverableUpload,
+} from '@/lib/storage/validation'
+
+export type ProjectDeliverableRow = Database['public']['Tables']['project_deliverables']['Row']
 
 export interface ProjectActionState {
   error?: string
@@ -276,13 +283,18 @@ export async function deleteProjectAction(
 
 export async function uploadDeliverableAction(
   formData: FormData
-): Promise<{ error?: string; success?: string; filePath?: string }> {
+): Promise<{
+  error?: string
+  success?: string
+  filePath?: string
+  deliverable?: ProjectDeliverableRow
+}> {
   if (!isSupabaseConfigured()) {
     return { error: 'Database is not configured.' }
   }
 
   try {
-    await requireAuthenticatedUser()
+    const user = await requireAuthenticatedUser()
     const activeStudio = await getActiveStudio()
     if (!activeStudio) {
       return { error: 'No active studio membership found.' }
@@ -292,13 +304,24 @@ export async function uploadDeliverableAction(
     const studioId = activeStudio.studio.id
 
     const projectId = (formData.get('projectId') as string | null)?.trim()
+    const deliverableType = (formData.get('deliverableType') as string | null)?.trim() || 'Master WAV'
+    const customLabel = (formData.get('customName') as string | null)?.trim()
     const file = formData.get('file') as File | null
 
-    if (!projectId) {
-      return { error: 'Project ID is required.' }
+    if (!projectId || !isValidUuidString(projectId)) {
+      return { error: 'Valid Project ID is required.' }
     }
-    if (!file || !(file instanceof File) || file.size === 0) {
+    if (!file || !(file instanceof File)) {
       return { error: 'A valid file is required.' }
+    }
+
+    const validation = validateDeliverableUpload({
+      name: file.name,
+      size: file.size,
+      type: file.type,
+    })
+    if (!validation.valid) {
+      return { error: validation.error || 'Invalid deliverable file.' }
     }
 
     const supabase = await createServerSupabaseClient()
@@ -315,27 +338,112 @@ export async function uploadDeliverableAction(
       return { error: 'Project not found in current studio.' }
     }
 
-    const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-    const filePath = `${studioId}/${projectId}/${Date.now()}-${sanitizedName}`
+    const deliverableId = crypto.randomUUID()
+    const displayFileName = customLabel || file.name
+    const filePath = buildDeliverableStoragePath(studioId, projectId, file.name, deliverableId)
 
     const { error: uploadErr } = await supabase.storage
       .from('project-deliverables')
       .upload(filePath, file, {
-        contentType: file.type || 'application/octet-stream',
+        contentType: validation.normalizedMime,
         upsert: false,
       })
 
     if (uploadErr) {
-      // If bucket doesn't exist yet, return helpful message
       return { error: `Storage upload failed: ${uploadErr.message}` }
+    }
+
+    const { data: insertedRow, error: insertErr } = await supabase
+      .from('project_deliverables')
+      .insert({
+        id: deliverableId,
+        studio_id: studioId,
+        project_id: projectId,
+        file_name: displayFileName,
+        deliverable_type: deliverableType,
+        mime_type: validation.normalizedMime,
+        file_size_bytes: file.size,
+        storage_path: filePath,
+        status: 'Ready',
+        uploaded_by: user.id,
+      })
+      .select()
+      .single()
+
+    if (insertErr || !insertedRow) {
+      // Clean up orphaned storage object immediately on DB failure
+      await supabase.storage.from('project-deliverables').remove([filePath]).catch(() => {})
+      return { error: insertErr?.message || 'Failed to save deliverable metadata.' }
     }
 
     revalidatePath('/projects')
     revalidatePath('/customer')
-    return { success: 'Deliverable uploaded successfully.', filePath }
+    return {
+      success: 'Deliverable uploaded and saved.',
+      filePath,
+      deliverable: insertedRow,
+    }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'An unexpected error occurred.'
     return { error: message }
+  }
+}
+
+export async function deleteDeliverableAction(
+  deliverableId: string
+): Promise<{ error?: string; success?: string }> {
+  if (!isSupabaseConfigured()) {
+    return { error: 'Database is not configured.' }
+  }
+
+  try {
+    await requireAuthenticatedUser()
+    const activeStudio = await getActiveStudio()
+    if (!activeStudio) {
+      return { error: 'No active studio membership found.' }
+    }
+
+    await assertStudioRole(activeStudio.studio.id, STAFF_ROLES)
+    const studioId = activeStudio.studio.id
+
+    if (!isValidUuidString(deliverableId)) {
+      return { error: 'Invalid deliverable identifier.' }
+    }
+
+    const supabase = await createServerSupabaseClient()
+    const { data: row, error: fetchErr } = await supabase
+      .from('project_deliverables')
+      .select('id, storage_path')
+      .eq('id', deliverableId)
+      .eq('studio_id', studioId)
+      .maybeSingle()
+
+    if (fetchErr || !row) {
+      return { error: 'Deliverable not found in active studio.' }
+    }
+
+    const { error: deleteErr } = await supabase
+      .from('project_deliverables')
+      .delete()
+      .eq('id', deliverableId)
+      .eq('studio_id', studioId)
+
+    if (deleteErr) {
+      return { error: deleteErr.message }
+    }
+
+    if (row.storage_path) {
+      await supabase.storage
+        .from('project-deliverables')
+        .remove([row.storage_path])
+        .catch(() => {})
+    }
+
+    revalidatePath('/projects')
+    revalidatePath('/customer')
+    return { success: 'Deliverable deleted.' }
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : 'Failed to delete deliverable.' }
   }
 }
 
@@ -350,12 +458,14 @@ export async function getDeliverableSignedUrlAction(
     const user = await requireAuthenticatedUser()
     const supabase = await createServerSupabaseClient()
 
-    // Authorization check: path structure is studioId/projectId/filename
     const parts = filePath.split('/')
     if (parts.length < 3) {
       return { error: 'Invalid deliverable file path structure.' }
     }
     const [studioId, projectId] = parts
+    if (!isValidUuidString(studioId) || !isValidUuidString(projectId)) {
+      return { error: 'Invalid deliverable path identifiers.' }
+    }
 
     // Check 1: Is user staff for this studio?
     const { data: membership } = await supabase
@@ -365,7 +475,8 @@ export async function getDeliverableSignedUrlAction(
       .eq('user_id', user.id)
       .maybeSingle()
 
-    const isStaff = membership && STAFF_ROLES.includes(membership.role as (typeof STAFF_ROLES)[number])
+    const isStaff =
+      membership && STAFF_ROLES.includes(membership.role as (typeof STAFF_ROLES)[number])
 
     // Check 2: If not staff, is user the linked artist for this project?
     if (!isStaff) {
@@ -376,15 +487,17 @@ export async function getDeliverableSignedUrlAction(
         .eq('studio_id', studioId)
         .maybeSingle()
 
-      const artistProfileId = (project as unknown as { artists?: { profile_id: string | null } | null })?.artists?.profile_id
-      if (artistProfileId !== user.id) {
+      const artistProfileId = (
+        project as unknown as { artists?: { profile_id: string | null } | null }
+      )?.artists?.profile_id
+      if (!artistProfileId || artistProfileId !== user.id) {
         return { error: 'Unauthorized: You do not have access to download this project deliverable.' }
       }
     }
 
     const { data, error } = await supabase.storage
       .from('project-deliverables')
-      .createSignedUrl(filePath, 3600) // 1 hour expiry
+      .createSignedUrl(filePath, 120) // 2-minute short-lived signed URL
 
     if (error || !data?.signedUrl) {
       return { error: error?.message || 'Failed to generate download URL.' }

@@ -1,5 +1,7 @@
 'use client'
 
+import { ArrowsClockwise, SpinnerGap, WarningCircle } from '@phosphor-icons/react'
+import { Button } from '@/components/ui/button'
 import type { AiErrorCode } from '@/lib/ai/gemini-client'
 
 export interface AiUiErrorState {
@@ -67,33 +69,41 @@ export default function AiErrorBanner({
   return (
     <div
       role="alert"
-      className={`rounded-xl border p-4 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+      className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border p-4 text-xs ${
         isTransient
-          ? 'border-accent-700/40 bg-accent-700/10 text-accent-400'
+          ? 'border-status-warning/35 bg-status-warning/10 text-status-warning'
           : 'border-status-error/35 bg-status-error/10 text-status-error'
       }`}
     >
-      <div className="space-y-1">
-        <p className="font-bold">{heading}</p>
-        <p className="text-text-primary leading-relaxed">{error.message}</p>
-        {hint && <p className="text-[11px] text-text-secondary leading-relaxed">{hint}</p>}
+      <div className="flex items-start gap-2.5">
+        <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
+        <div className="space-y-1">
+          <p className="font-semibold">{heading}</p>
+          <p className="leading-relaxed text-text-primary">{error.message}</p>
+          {hint && <p className="text-[11px] leading-relaxed text-text-secondary">{hint}</p>}
+        </div>
       </div>
 
-      <button
+      <Button
         type="button"
+        variant="secondary"
+        size="sm"
         onClick={onRetry}
         disabled={isRetrying}
-        className="shrink-0 rounded-lg border border-border-default bg-bg-elevated px-3.5 py-2 text-xs font-semibold text-text-primary hover:border-accent-500/50 hover:text-accent-400 disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        className="shrink-0"
       >
         {isRetrying ? (
           <>
-            <span className="h-3 w-3 animate-spin rounded-full border-2 border-accent-400 border-t-transparent" />
+            <SpinnerGap weight="bold" className="size-3.5 animate-spin text-accent-400" />
             Retrying...
           </>
         ) : (
-          'Retry'
+          <>
+            <ArrowsClockwise weight="bold" className="size-3.5" />
+            Retry
+          </>
         )}
-      </button>
+      </Button>
     </div>
   )
 }

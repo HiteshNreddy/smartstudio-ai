@@ -1,4 +1,10 @@
+import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
+import {
+  getStaffConsoleRedirectTarget,
+  resolvePortalRouteContext,
+  type PortalRouteContext,
+} from '@/lib/auth/workspace-routing'
 import type { Database, UserRole } from './database.types'
 
 export type { UserRole }
@@ -153,4 +159,104 @@ export async function assertStudioRole(
   }
 
   return membership
+}
+
+export interface StaffWorkspaceSession {
+  user: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>>
+  activeStudio: {
+    studio: Database['public']['Tables']['studios']['Row']
+    role: 'owner' | 'admin' | 'engineer'
+  }
+}
+
+/**
+ * Resolves the authenticated user's portal classification across staff memberships,
+ * linked artist profiles, studio access requests, and signup metadata.
+ */
+export async function resolveUserWorkspaceContext(): Promise<{
+  context: PortalRouteContext
+  user: Awaited<ReturnType<typeof getAuthenticatedUser>>
+  activeStudio: UserStudioWithRole | null
+}> {
+  const user = await getAuthenticatedUser()
+  if (!user) {
+    return {
+      context: { kind: 'unauthenticated' },
+      user: null,
+      activeStudio: null,
+    }
+  }
+
+  const activeStudio = await getActiveStudio()
+  let linkedArtist: { id: string; studio_id: string } | null = null
+  let accessRequest: { studio_id: string; status: string } | null = null
+
+  if (!activeStudio) {
+    try {
+      const supabase = await createServerSupabaseClient()
+      const [artistRes, reqRes] = await Promise.all([
+        supabase
+          .from('artists')
+          .select('id, studio_id')
+          .eq('profile_id', user.id)
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('studio_access_requests')
+          .select('studio_id, status')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ])
+
+      linkedArtist = artistRes.data ?? null
+      accessRequest = reqRes.data ?? null
+    } catch {
+      // Fall back cleanly to metadata evaluation
+    }
+  }
+
+  const context = resolvePortalRouteContext({
+    userId: user.id,
+    userMetadata: user.user_metadata as Record<string, unknown> | undefined,
+    activeMembership: activeStudio
+      ? {
+          studioId: activeStudio.studio.id,
+          studioName: activeStudio.studio.name,
+          role: activeStudio.role,
+        }
+      : null,
+    linkedArtist,
+    accessRequest,
+  })
+
+  return { context, user, activeStudio }
+}
+
+/**
+ * Guards internal studio console Server Components so only studio staff
+ * (`owner`, `admin`, `engineer`) may render them.
+ * Redirects unauthenticated users -> `/login`, customers/applicants -> `/customer`,
+ * and uninitialized founders -> `/onboarding`.
+ */
+export async function requireStaffWorkspace(): Promise<StaffWorkspaceSession> {
+  const { context, user, activeStudio } = await resolveUserWorkspaceContext()
+  const redirectTarget = getStaffConsoleRedirectTarget(context)
+
+  if (redirectTarget) {
+    redirect(redirectTarget)
+  }
+
+  if (!user || !activeStudio || context.kind !== 'staff') {
+    redirect('/login')
+  }
+
+  return {
+    user,
+    activeStudio: {
+      studio: activeStudio.studio,
+      role: context.role,
+    },
+  }
 }

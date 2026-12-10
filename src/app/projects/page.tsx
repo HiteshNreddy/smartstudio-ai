@@ -1,10 +1,10 @@
-import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, getActiveStudio, getAuthenticatedUser } from '@/lib/supabase/auth'
+import { isSupabaseConfigured, requireStaffWorkspace } from '@/lib/supabase/auth'
 import type { Database } from '@/lib/supabase/database.types'
 import ProjectClientView, { type ProjectWithArtist } from './project-client-view'
 
 type ArtistRow = Database['public']['Tables']['artists']['Row']
+type DeliverableRow = Database['public']['Tables']['project_deliverables']['Row']
 
 export const metadata = {
   title: 'Projects — SmartStudio AI',
@@ -19,41 +19,35 @@ export default async function ProjectsPage() {
       <ProjectClientView
         projects={[]}
         artists={[]}
+        deliverables={[]}
         isConfigured={false}
       />
     )
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
-    redirect('/login')
-  }
-
-  const activeStudio = await getActiveStudio()
-  if (!activeStudio) {
-    redirect('/onboarding')
-  }
-
+  const { activeStudio } = await requireStaffWorkspace()
   const supabase = await createServerSupabaseClient()
+  const studioId = activeStudio.studio.id
 
-  // Fetch artists for dropdown selection
-  const { data: artists } = await supabase
-    .from('artists')
-    .select('*')
-    .eq('studio_id', activeStudio.studio.id)
-    .order('name')
-
-  // Fetch projects with artist name join
-  const { data: projects } = await supabase
-    .from('projects')
-    .select('*, artists(name)')
-    .eq('studio_id', activeStudio.studio.id)
-    .order('created_at', { ascending: false })
+  const [artistsRes, projectsRes, deliverablesRes] = await Promise.all([
+    supabase.from('artists').select('*').eq('studio_id', studioId).order('name'),
+    supabase
+      .from('projects')
+      .select('*, artists(name)')
+      .eq('studio_id', studioId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('project_deliverables')
+      .select('*')
+      .eq('studio_id', studioId)
+      .order('created_at', { ascending: false }),
+  ])
 
   return (
     <ProjectClientView
-      projects={(projects as unknown as ProjectWithArtist[]) || []}
-      artists={(artists as ArtistRow[]) || []}
+      projects={(projectsRes.data as unknown as ProjectWithArtist[]) || []}
+      artists={(artistsRes.data as ArtistRow[]) || []}
+      deliverables={(deliverablesRes.data as DeliverableRow[]) || []}
       isConfigured={true}
       userRole={activeStudio.role}
     />

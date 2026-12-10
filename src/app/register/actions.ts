@@ -28,19 +28,33 @@ export async function registerCustomer(formData: FormData) {
     redirect(`/register?error=${encodeURIComponent(msg)}`)
   }
 
-  // 1. Sign up user in Supabase Auth as client applicant (NOT staff)
+  // 1. Sign up user in Supabase Auth as client applicant (NEVER creates studio_memberships).
+  // Metadata carries intake details cleanly across email-verification flows.
   const { data: authData, error: authError } = await supabase.auth.signUp({
     email,
     password,
     options: {
       data: {
         full_name: fullName,
+        stage_name: stageName,
+        genre,
+        phone,
         applicant_role: 'artist',
       },
     },
   })
 
   if (authError) {
+    const lower = authError.message.toLowerCase()
+    if (lower.includes('already registered') || lower.includes('already exists')) {
+      redirect(
+        `/login?email=${encodeURIComponent(
+          email
+        )}&message=${encodeURIComponent(
+          'An account with this email already exists. Please sign in to check your studio access status.'
+        )}`
+      )
+    }
     redirect(`/register?error=${encodeURIComponent(authError.message)}`)
   }
 
@@ -49,48 +63,52 @@ export async function registerCustomer(formData: FormData) {
     redirect('/login?message=Registration+received.+Please+check+your+email+to+confirm+your+account.')
   }
 
-  // 2. Discover target studio
-  const { data: studios } = await supabase
-    .from('studios')
-    .select('id')
-    .order('created_at', { ascending: true })
-    .limit(1)
-
-  const studioId = studios?.[0]?.id
-
-  if (studioId) {
-    // 3. SECURITY RULE: Do NOT create any studio_memberships record!
-    // Customer remains strictly an applicant until approved by Owner/Admin.
-    // Create an access request:
-    const { error: reqError } = await supabase.from('studio_access_requests').insert({
-      studio_id: studioId,
-      user_id: userId,
-      requested_artist_name: stageName,
-      genre,
-      phone,
-      status: 'pending',
-      notes: `Public artist registration for ${fullName} (${email})`,
+  // 2. If email confirmation is disabled and a session is immediately active,
+  // call the hardened SECURITY DEFINER registration RPC (avoids studios RLS deadlock).
+  if (authData.session) {
+    const { error: rpcError } = await supabase.rpc('register_customer_access_request', {
+      p_requested_artist_name: stageName,
+      p_genre: genre,
+      p_phone: phone,
+      p_notes: `Public artist registration for ${fullName} (${email})`,
     })
 
-    if (reqError) {
-      // In case table is not yet migrated, fallback gracefully by saving unlinked artist record with status='new'
-      await supabase.from('artists').insert({
-        studio_id: studioId,
-        name: stageName,
-        genre,
-        email,
-        phone,
-        status: 'new',
-      })
+    if (rpcError) {
+      // Graceful fallback only if migration 20261209120000 is not yet applied
+      const isMissingRpc =
+        rpcError.code === '42883' ||
+        rpcError.message?.toLowerCase().includes('register_customer_access_request')
+
+      if (isMissingRpc) {
+        const { data: studios } = await supabase
+          .from('studios')
+          .select('id')
+          .order('created_at', { ascending: true })
+          .limit(1)
+
+        const studioId = studios?.[0]?.id
+        if (studioId) {
+          await supabase.from('studio_access_requests').insert({
+            studio_id: studioId,
+            user_id: userId,
+            requested_artist_name: stageName,
+            genre,
+            phone,
+            status: 'pending',
+            notes: `Public artist registration for ${fullName} (${email})`,
+          })
+        }
+      } else {
+        redirect(`/customer?error=${encodeURIComponent(rpcError.message)}`)
+      }
     }
-  }
 
-  revalidatePath('/', 'layout')
-
-  // If email confirmation is disabled and session is active, route to customer portal (shows pending screen)
-  if (authData.session) {
+    revalidatePath('/', 'layout')
     redirect('/customer')
   }
 
-  redirect('/login?message=Registration+submitted+successfully.+Your+artist+access+request+is+pending+Owner%2FAdmin+approval.')
+  revalidatePath('/', 'layout')
+  redirect(
+    '/login?message=Registration+submitted.+Confirm+your+email+and+sign+in+to+submit+your+artist+access+request+for+review.'
+  )
 }

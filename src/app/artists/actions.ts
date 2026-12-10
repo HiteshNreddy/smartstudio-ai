@@ -187,7 +187,28 @@ export async function approveAccessRequestAction(
     const supabase = await createServerSupabaseClient()
     const studioId = activeStudio.studio.id
 
-    // 1. Fetch access request
+    // Prefer hardened atomic RPC (advisory lock + concurrent link protection)
+    const { error: rpcErr } = await supabase.rpc('approve_studio_access_request', {
+      p_request_id: requestId,
+      p_target_artist_id: artistIdToLink || null,
+    })
+
+    if (!rpcErr) {
+      revalidatePath('/artists')
+      revalidatePath('/customer')
+      revalidatePath('/')
+      return { success: true }
+    }
+
+    const isMissingLegacySignature =
+      rpcErr.code === '42883' ||
+      rpcErr.message?.toLowerCase().includes('approve_studio_access_request')
+
+    if (!isMissingLegacySignature) {
+      return { error: rpcErr.message }
+    }
+
+    // Fallback path for environments before migration 20261209120000 is applied
     const { data: request, error: reqErr } = await supabase
       .from('studio_access_requests')
       .select('*')
@@ -199,9 +220,12 @@ export async function approveAccessRequestAction(
       return { error: 'Access request not found.' }
     }
 
+    if (request.status !== 'pending') {
+      return { error: `Access request has already been resolved (${request.status}).` }
+    }
+
     let targetArtistId = artistIdToLink
 
-    // 2. If no target artist chosen, create one from request details
     if (!targetArtistId) {
       const { data: newArtist, error: createErr } = await supabase
         .from('artists')
@@ -221,7 +245,20 @@ export async function approveAccessRequestAction(
       }
       targetArtistId = newArtist.id
     } else {
-      // Link existing artist record
+      const { data: existingArtist } = await supabase
+        .from('artists')
+        .select('id, profile_id')
+        .eq('id', targetArtistId)
+        .eq('studio_id', studioId)
+        .single()
+
+      if (!existingArtist) {
+        return { error: 'Target artist not found in this studio.' }
+      }
+      if (existingArtist.profile_id && existingArtist.profile_id !== request.user_id) {
+        return { error: 'Artist record is already linked to another client account.' }
+      }
+
       const { error: linkErr } = await supabase
         .from('artists')
         .update({
@@ -237,8 +274,7 @@ export async function approveAccessRequestAction(
       }
     }
 
-    // 3. Mark request as approved
-    await supabase
+    const { error: updateReqErr } = await supabase
       .from('studio_access_requests')
       .update({
         status: 'approved',
@@ -249,6 +285,10 @@ export async function approveAccessRequestAction(
       })
       .eq('id', requestId)
       .eq('studio_id', studioId)
+
+    if (updateReqErr) {
+      return { error: updateReqErr.message }
+    }
 
     revalidatePath('/artists')
     revalidatePath('/customer')
@@ -303,20 +343,49 @@ export async function unlinkArtistProfileAction(artistId: string): Promise<Artis
   }
 
   try {
-    await requireAuthenticatedUser()
+    const user = await requireAuthenticatedUser()
     const activeStudio = await getActiveStudio()
     if (!activeStudio) return { error: 'No active studio found.' }
 
     await assertStudioRole(activeStudio.studio.id, ['owner', 'admin'])
 
     const supabase = await createServerSupabaseClient()
-    const { error } = await supabase
-      .from('artists')
-      .update({ profile_id: null, updated_at: new Date().toISOString() })
-      .eq('id', artistId)
-      .eq('studio_id', activeStudio.studio.id)
+    const studioId = activeStudio.studio.id
 
-    if (error) return { error: error.message }
+    const { error: rpcErr } = await supabase.rpc('revoke_customer_studio_access', {
+      p_studio_id: studioId,
+      p_artist_id: artistId,
+      p_notes: 'Portal link revoked by studio management',
+    })
+
+    if (rpcErr) {
+      const isMissingRpc =
+        rpcErr.code === '42883' ||
+        rpcErr.message?.toLowerCase().includes('revoke_customer_studio_access')
+
+      if (!isMissingRpc) {
+        return { error: rpcErr.message }
+      }
+
+      const { error: unlinkErr } = await supabase
+        .from('artists')
+        .update({ profile_id: null, updated_at: new Date().toISOString() })
+        .eq('id', artistId)
+        .eq('studio_id', studioId)
+
+      if (unlinkErr) return { error: unlinkErr.message }
+
+      await supabase
+        .from('studio_access_requests')
+        .update({
+          status: 'revoked',
+          reviewed_by: user.id,
+          reviewed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('studio_id', studioId)
+        .eq('artist_id', artistId)
+    }
 
     revalidatePath('/artists')
     revalidatePath('/customer')

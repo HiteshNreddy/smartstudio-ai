@@ -2,7 +2,33 @@
 
 import { useState, useTransition } from 'react'
 import { toast } from 'sonner'
+import {
+  Buildings,
+  MicrophoneStage,
+  PencilSimple,
+  Plus,
+  Sliders,
+  Trash,
+  Warning,
+} from '@phosphor-icons/react'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
+import { EmptyState } from '@/components/shared/empty-state'
+import { KPICard } from '@/components/shared/kpi-card'
+import { FadeIn, StaggerItem, StaggerList } from '@/components/shared/motion'
+import { PageHeader } from '@/components/shared/page-header'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardFooter } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input, Textarea } from '@/components/ui/input'
+import { FieldLabel } from '@/components/ui/select'
 import type { Database, UserRole } from '@/lib/supabase/database.types'
 import {
   createRoomAction,
@@ -16,12 +42,14 @@ type RoomRow = Database['public']['Tables']['rooms']['Row']
 
 interface RoomClientViewProps {
   rooms: RoomRow[]
+  roomActivity?: Record<string, { sessions: number; hours: number }>
   isConfigured: boolean
   userRole?: UserRole
 }
 
 export default function RoomClientView({
   rooms,
+  roomActivity = {},
   isConfigured,
   userRole,
 }: RoomClientViewProps) {
@@ -59,18 +87,16 @@ export default function RoomClientView({
 
   const handleSubmit = (formData: FormData) => {
     startTransition(async () => {
-      let res: RoomActionState
-      if (editingRoom) {
-        formData.append('id', editingRoom.id)
-        res = await updateRoomAction({}, formData)
-      } else {
-        res = await createRoomAction({}, formData)
-      }
+      const res = editingRoom
+        ? await updateRoomAction({}, formData)
+        : await createRoomAction({}, formData)
 
       if (res.error) {
         setFormState(res)
+        toast.error(res.error)
       } else {
         closeModal()
+        toast.success(editingRoom ? 'Room updated' : 'Studio room added')
       }
     })
   }
@@ -117,216 +143,251 @@ export default function RoomClientView({
     })
   }
 
+  const totalSessions = Object.values(roomActivity).reduce((s, r) => s + r.sessions, 0)
+  const totalBookedHours = Object.values(roomActivity).reduce((s, r) => s + r.hours, 0)
+
   return (
-    <div className="animate-fade-in">
-      {/* Header */}
-      <div className="mb-8 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-text-primary">Studio Rooms & Facilities</h1>
-          <p className="mt-1 text-sm text-text-secondary">
-            Configure recording spaces, acoustic suites, and hourly booking rates.
-          </p>
-        </div>
-        {canManageRooms && isConfigured && (
-          <div className="flex items-center gap-3">
-            {rooms.length === 0 && (
-              <button
-                onClick={handleProvisionDefault}
-                disabled={isPending}
-                className="rounded-lg border border-border-default bg-bg-surface px-4 py-2.5 text-sm font-medium text-text-secondary transition-all hover:bg-bg-hover hover:text-text-primary"
-              >
-                Provision Default Rooms
-              </button>
-            )}
-            <button
-              onClick={openCreateModal}
-              className="rounded-lg bg-accent-600 px-4 py-2.5 text-sm font-semibold text-bg-primary transition-all hover:bg-accent-300 cursor-pointer"
-            >
-              + Add Room
-            </button>
-          </div>
-        )}
-      </div>
+    <FadeIn className="space-y-6">
+      <PageHeader
+        title="Studio Rooms & Facilities"
+        description="Manage recording rooms, acoustic specifications, and hourly pricing."
+        actions={
+          canManageRooms && isConfigured ? (
+            <>
+              {rooms.length === 0 && (
+                <Button
+                  variant="secondary"
+                  onClick={handleProvisionDefault}
+                  disabled={isPending}
+                >
+                  Provision Default Rooms
+                </Button>
+              )}
+              <Button onClick={openCreateModal}>
+                <Plus weight="bold" className="size-4" />
+                Add Room
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
 
       {!isConfigured && (
-        <div className="mb-6 rounded-xl border border-status-warning/30 bg-status-warning/10 p-4 text-xs text-status-warning flex items-center gap-3">
-          <svg className="h-5 w-5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
+        <div className="flex items-center gap-3 rounded-xl border border-status-warning/35 bg-status-warning/10 p-4 text-xs text-status-warning">
+          <Warning weight="duotone" className="size-5 shrink-0" />
           <span>Supabase is not configured. Configure credentials in .env.local to manage studio rooms.</span>
         </div>
       )}
 
-      {/* Rooms Grid */}
+      {rooms.length > 0 && (
+        <StaggerList className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <StaggerItem>
+            <KPICard
+              label="Active Studio Rooms"
+              value={rooms.length}
+              subtitle="Bookable acoustic spaces"
+              iconName="rooms"
+            />
+          </StaggerItem>
+          <StaggerItem>
+            <KPICard
+              label="Scheduled Sessions"
+              value={totalSessions}
+              subtitle="Non-cancelled room bookings"
+              iconName="calendar"
+              accent="gold"
+            />
+          </StaggerItem>
+          <StaggerItem>
+            <KPICard
+              label="Total Booked Hours"
+              value={Math.round(totalBookedHours * 10) / 10}
+              suffix=" hrs"
+              subtitle="Cumulative room activity"
+              iconName="clock"
+            />
+          </StaggerItem>
+        </StaggerList>
+      )}
+
       {rooms.length === 0 ? (
-        <div className="glass-card rounded-xl p-12 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-bg-elevated border border-border-subtle text-text-muted mb-4">
-            <svg className="h-7 w-7" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-            </svg>
-          </div>
-          <h3 className="text-base font-semibold text-text-primary">No Studio Rooms Registered</h3>
-          <p className="mt-1 text-xs text-text-secondary max-w-sm mx-auto">
-            Get started by adding your acoustic live rooms, control rooms, or vocal booths with hourly pricing.
-          </p>
-          {canManageRooms && (
-            <div className="mt-5 flex justify-center gap-3">
-              <button
-                onClick={handleProvisionDefault}
-                className="rounded-lg border border-border-default bg-bg-surface px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-              >
-                Provision Default 3 Rooms
-              </button>
-              <button
-                onClick={openCreateModal}
-                className="rounded-lg bg-accent-600 px-4 py-2 text-xs font-semibold text-bg-primary hover:bg-accent-300 cursor-pointer"
-              >
-                Create Room
-              </button>
+        <EmptyState
+          icon={<Buildings weight="duotone" className="size-6" />}
+          title="No Studio Rooms Registered"
+          description="Get started by adding your acoustic live rooms, control rooms, or vocal booths with hourly pricing."
+          action={
+            canManageRooms ? (
+              <div className="flex flex-wrap justify-center gap-2.5">
+                <Button variant="secondary" onClick={handleProvisionDefault} disabled={isPending}>
+                  Provision Default 3 Rooms
+                </Button>
+                <Button onClick={openCreateModal}>
+                  <Plus weight="bold" className="size-3.5" />
+                  Create Room
+                </Button>
+              </div>
+            ) : undefined
+          }
+        />
+      ) : (
+        <StaggerList className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {rooms.map((room) => {
+            const activity = roomActivity[room.id] || { sessions: 0, hours: 0 }
+            return (
+              <StaggerItem key={room.id}>
+                <Card className="flex h-full flex-col justify-between transition-colors hover:border-accent-600/35">
+                  <CardContent className="p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-accent-600/25 bg-accent-600/12 text-accent-400">
+                          <MicrophoneStage weight="duotone" className="size-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="truncate text-base font-semibold text-text-primary">
+                            {room.name}
+                          </h3>
+                          <p className="font-mono text-[11px] text-text-muted tabular-nums">
+                            {activity.sessions} session{activity.sessions === 1 ? '' : 's'} ·{' '}
+                            {activity.hours.toFixed(1)} hrs logged
+                          </p>
+                        </div>
+                      </div>
+                      <Badge variant="success">Available</Badge>
+                    </div>
+
+                    <div className="rounded-lg border border-border-subtle bg-bg-surface/60 p-3">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">
+                        Acoustics &amp; Equipment Notes
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-text-secondary line-clamp-3">
+                        {room.description || 'No equipment inventory or acoustic notes documented.'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-baseline justify-between pt-1">
+                      <span className="text-xs text-text-muted">Hourly Booking Rate</span>
+                      <span className="font-mono text-lg font-semibold text-accent-400 tabular-nums">
+                        {room.hourly_rate
+                          ? `₹${Number(room.hourly_rate).toLocaleString('en-IN')}/hr`
+                          : 'Custom Rate'}
+                      </span>
+                    </div>
+                  </CardContent>
+
+                  {canManageRooms && (
+                    <CardFooter className="px-5 py-3 bg-bg-surface/35">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="flex-1"
+                        onClick={() => openEditModal(room)}
+                      >
+                        <PencilSimple weight="bold" className="size-3.5" />
+                        Edit Room
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => handleDelete(room.id, room.name)}
+                        aria-label={`Delete ${room.name}`}
+                        className="text-text-muted hover:text-status-error hover:bg-status-error/10"
+                      >
+                        <Trash weight="bold" className="size-4" />
+                      </Button>
+                    </CardFooter>
+                  )}
+                </Card>
+              </StaggerItem>
+            )
+          })}
+        </StaggerList>
+      )}
+
+      {/* Accessible Base UI Dialog for Create / Edit Room */}
+      <Dialog
+        open={isModalOpen}
+        onOpenChange={(open) => {
+          if (!open) closeModal()
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <div className="flex items-center gap-2.5">
+              <div className="flex size-8 items-center justify-center rounded-lg border border-accent-600/30 bg-accent-600/12 text-accent-400">
+                <Sliders weight="duotone" className="size-4" />
+              </div>
+              <div>
+                <DialogTitle>{editingRoom ? 'Edit Studio Room' : 'Add Studio Room'}</DialogTitle>
+                <DialogDescription>
+                  Configure acoustic space details and hourly INR booking rates.
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          {formState.error && (
+            <div className="mt-4 rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
+              {formState.error}
             </div>
           )}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-          {rooms.map((room) => (
-            <div
-              key={room.id}
-              className="glass-card flex flex-col justify-between rounded-xl p-6 transition-all hover:border-accent-500/30"
-            >
-              <div>
-                <div className="flex items-start justify-between">
-                  <h3 className="text-lg font-bold text-text-primary">{room.name}</h3>
-                  <span className="rounded-full bg-status-success/15 px-2.5 py-0.5 text-[11px] font-semibold text-status-success">
-                    Active
-                  </span>
-                </div>
-                <p className="mt-2 text-xs text-text-secondary line-clamp-3">
-                  {room.description || 'No equipment or acoustics notes provided.'}
-                </p>
-              </div>
 
-              <div className="mt-6 border-t border-border-subtle pt-4">
-                <div className="flex items-baseline justify-between mb-4">
-                  <span className="text-xs text-text-tertiary">Hourly Booking Rate</span>
-                  <span className="text-lg font-extrabold text-accent-400">
-                    {room.hourly_rate ? `₹${room.hourly_rate.toLocaleString('en-IN')}/hr` : 'Custom Rate'}
-                  </span>
-                </div>
-
-                {canManageRooms && (
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => openEditModal(room)}
-                      className="flex-1 rounded-lg border border-border-default bg-bg-surface py-2 text-xs font-medium text-text-secondary transition-colors hover:border-border-hover hover:text-text-primary"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(room.id, room.name)}
-                      className="rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-xs font-medium text-text-tertiary transition-colors hover:border-status-error/30 hover:bg-status-error/10 hover:text-status-error"
-                      title="Delete room"
-                    >
-                      <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Create / Edit Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="w-full max-w-md rounded-2xl border border-border-default bg-bg-secondary p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-border-subtle">
-              <h2 className="text-lg font-bold text-text-primary">
-                {editingRoom ? 'Edit Studio Room' : 'Add New Room'}
-              </h2>
-              <button
-                onClick={closeModal}
-                className="text-text-muted hover:text-text-primary"
-              >
-                ✕
-              </button>
+          <form action={handleSubmit} className="mt-4 space-y-4">
+            {editingRoom && <input type="hidden" name="id" value={editingRoom.id} />}
+            <div>
+              <FieldLabel htmlFor="room-name" required>
+                Room Name
+              </FieldLabel>
+              <Input
+                id="room-name"
+                type="text"
+                name="name"
+                required
+                defaultValue={editingRoom?.name || ''}
+                placeholder="e.g. Studio A — Main Live Room"
+              />
             </div>
 
-            {formState.error && (
-              <div className="mt-4 rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-xs text-status-error">
-                {formState.error}
-              </div>
-            )}
+            <div>
+              <FieldLabel htmlFor="room-rate" required>
+                Hourly Rate (₹ INR)
+              </FieldLabel>
+              <Input
+                id="room-rate"
+                type="number"
+                name="hourly_rate"
+                required
+                min="0"
+                step="1"
+                defaultValue={editingRoom?.hourly_rate || ''}
+                placeholder="e.g. 1500"
+                className="font-mono tabular-nums"
+              />
+            </div>
 
-            <form
-              action={handleSubmit}
-              className="mt-5 space-y-4"
-            >
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Room Name <span className="text-status-error">*</span>
-                </label>
-                <input
-                  type="text"
-                  name="name"
-                  required
-                  defaultValue={editingRoom?.name || ''}
-                  placeholder="e.g. Studio A — Main Live Room"
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                />
-              </div>
+            <div>
+              <FieldLabel htmlFor="room-description">
+                Equipment &amp; Acoustics Notes
+              </FieldLabel>
+              <Textarea
+                id="room-description"
+                name="description"
+                rows={3}
+                defaultValue={editingRoom?.description || ''}
+                placeholder="e.g. 450 sq.ft live tracking floor with SSL console, Neumann mics, and drum isolation."
+              />
+            </div>
 
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Hourly Rate (₹ INR) <span className="text-status-error">*</span>
-                </label>
-                <input
-                  type="number"
-                  name="hourly_rate"
-                  required
-                  min="0"
-                  step="1"
-                  defaultValue={editingRoom?.hourly_rate || ''}
-                  placeholder="e.g. 1500"
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-text-secondary mb-1">
-                  Description & Acoustics / Gear
-                </label>
-                <textarea
-                  name="description"
-                  rows={3}
-                  defaultValue={editingRoom?.description || ''}
-                  placeholder="e.g. 450 sq.ft live tracking floor with SSL 4000 console, Neumann microphones, and drum isolation."
-                  className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-text-primary focus:border-accent-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="mt-6 flex justify-end gap-3 pt-3 border-t border-border-subtle">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="rounded-lg border border-border-default bg-bg-surface px-4 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="rounded-lg bg-accent-600 px-5 py-2 text-xs font-semibold text-bg-primary transition-all hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
-                >
-                  {isPending ? 'Saving...' : editingRoom ? 'Update Room' : 'Create Room'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={closeModal}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isPending}>
+                {isPending ? 'Saving...' : editingRoom ? 'Update Room' : 'Create Room'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={confirmState !== null}
@@ -340,6 +401,6 @@ export default function RoomClientView({
         isPending={isPending}
         onConfirm={() => confirmState?.onConfirm()}
       />
-    </div>
+    </FadeIn>
   )
 }

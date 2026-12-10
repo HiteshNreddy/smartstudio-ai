@@ -3,7 +3,11 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, requireAuthenticatedUser } from '@/lib/supabase/auth'
+import {
+  isSupabaseConfigured,
+  requireAuthenticatedUser,
+  resolveUserWorkspaceContext,
+} from '@/lib/supabase/auth'
 
 export interface CreateStudioState {
   error?: string
@@ -25,6 +29,16 @@ export async function createStudioAction(
     await requireAuthenticatedUser()
   } catch {
     redirect('/login')
+  }
+
+  const { context } = await resolveUserWorkspaceContext()
+  if (context.kind === 'customer') {
+    return {
+      error: 'Customer portal accounts cannot create studio workspaces. Redirecting to your portal.',
+    }
+  }
+  if (context.kind === 'staff') {
+    redirect('/')
   }
 
   const name = (formData.get('name') as string)?.trim()

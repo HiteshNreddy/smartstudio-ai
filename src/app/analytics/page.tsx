@@ -1,6 +1,6 @@
-import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, getActiveStudio, getAuthenticatedUser } from '@/lib/supabase/auth'
+import { isSupabaseConfigured, requireStaffWorkspace } from '@/lib/supabase/auth'
+import { isBillingRole } from '@/lib/auth/workspace-routing'
 import AnalyticsClientView, { type AnalyticsData } from './analytics-client-view'
 
 export const metadata = {
@@ -39,15 +39,7 @@ export default async function AnalyticsPage({ searchParams }: AnalyticsPageProps
     )
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
-    redirect('/login')
-  }
-
-  const activeStudio = await getActiveStudio()
-  if (!activeStudio) {
-    redirect('/onboarding')
-  }
+  const { activeStudio } = await requireStaffWorkspace()
 
   const resolvedSearchParams = await searchParams
   const rangeParam = typeof resolvedSearchParams?.range === 'string' ? resolvedSearchParams.range : '30d'
@@ -72,10 +64,13 @@ export default async function AnalyticsPage({ searchParams }: AnalyticsPageProps
 
   const supabase = await createServerSupabaseClient()
   const studioId = activeStudio.studio.id
+  const canViewBilling = isBillingRole(activeStudio.role)
 
-  // Query Invoices, Bookings, Rooms
+  // Query Invoices (only for billing roles), Bookings, Rooms
   const [invoicesRes, bookingsRes, roomsRes] = await Promise.all([
-    supabase.from('invoices').select('*').eq('studio_id', studioId),
+    canViewBilling
+      ? supabase.from('invoices').select('*').eq('studio_id', studioId)
+      : Promise.resolve({ data: [] }),
     supabase.from('bookings').select('*').eq('studio_id', studioId),
     supabase.from('rooms').select('*').eq('studio_id', studioId),
   ])
@@ -182,5 +177,11 @@ export default async function AnalyticsPage({ searchParams }: AnalyticsPageProps
     statusBreakdown,
   }
 
-  return <AnalyticsClientView data={analyticsData} isConfigured={true} />
+  return (
+    <AnalyticsClientView
+      data={analyticsData}
+      isConfigured={true}
+      canViewBilling={canViewBilling}
+    />
+  )
 }

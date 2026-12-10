@@ -49,7 +49,8 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith('/reset-password')
 
   // Unauthenticated API requests should receive 401 JSON instead of a login redirect
-  if (!user && pathname.startsWith('/api/')) {
+  // (Razorpay webhooks authenticate via HMAC signature in their route handler)
+  if (!user && pathname.startsWith('/api/') && pathname !== '/api/payments/razorpay/webhook') {
     return NextResponse.json(
       { error: 'Unauthorized: Authentication required.' },
       { status: 401 }

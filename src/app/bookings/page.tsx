@@ -1,6 +1,5 @@
-import { redirect } from 'next/navigation'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
-import { isSupabaseConfigured, getActiveStudio, getAuthenticatedUser } from '@/lib/supabase/auth'
+import { isSupabaseConfigured, requireStaffWorkspace } from '@/lib/supabase/auth'
 import type { Database } from '@/lib/supabase/database.types'
 import BookingClientView, { type BookingWithDetails } from './booking-client-view'
 
@@ -26,38 +25,34 @@ export default async function BookingsPage() {
     )
   }
 
-  const user = await getAuthenticatedUser()
-  if (!user) {
-    redirect('/login')
-  }
-
-  const activeStudio = await getActiveStudio()
-  if (!activeStudio) {
-    redirect('/onboarding')
-  }
+  const { activeStudio } = await requireStaffWorkspace()
 
   const supabase = await createServerSupabaseClient()
 
-  // Fetch rooms for this studio (strictly read-only query; no automatic provisioning)
-  const { data: rooms } = await supabase
-    .from('rooms')
-    .select('*')
-    .eq('studio_id', activeStudio.studio.id)
-    .order('name')
-
-  // Fetch artists for dropdown
-  const { data: artists } = await supabase
-    .from('artists')
-    .select('*')
-    .eq('studio_id', activeStudio.studio.id)
-    .order('name')
-
-  // Fetch bookings with joined room and artist names
-  const { data: bookings } = await supabase
-    .from('bookings')
-    .select('*, rooms(name), artists(name)')
-    .eq('studio_id', activeStudio.studio.id)
-    .order('start_time', { ascending: false })
+  // Fetch studio schedule settings + rooms + artists + bookings
+  const [{ data: studioSettings }, { data: rooms }, { data: artists }, { data: bookings }] =
+    await Promise.all([
+      supabase
+        .from('studios')
+        .select('timezone, opening_hour, closing_hour')
+        .eq('id', activeStudio.studio.id)
+        .single(),
+      supabase
+        .from('rooms')
+        .select('*')
+        .eq('studio_id', activeStudio.studio.id)
+        .order('name'),
+      supabase
+        .from('artists')
+        .select('*')
+        .eq('studio_id', activeStudio.studio.id)
+        .order('name'),
+      supabase
+        .from('bookings')
+        .select('*, rooms(name), artists(name)')
+        .eq('studio_id', activeStudio.studio.id)
+        .order('start_time', { ascending: false }),
+    ])
 
   return (
     <BookingClientView
@@ -66,6 +61,9 @@ export default async function BookingsPage() {
       artists={(artists as ArtistRow[]) || []}
       isConfigured={true}
       userRole={activeStudio.role}
+      studioTimezone={studioSettings?.timezone || 'Asia/Kolkata'}
+      openingHour={studioSettings?.opening_hour ?? 8}
+      closingHour={studioSettings?.closing_hour ?? 23}
     />
   )
 }

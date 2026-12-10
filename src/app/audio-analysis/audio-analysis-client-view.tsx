@@ -1,28 +1,76 @@
 'use client'
 
-import { useState, useRef, useCallback, type DragEvent, type ChangeEvent } from 'react'
+import { useCallback, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
+import { toast } from 'sonner'
 import {
-  validateAudioFileMetadata,
+  ArrowCounterClockwise,
+  DownloadSimple,
+  FloppyDisk,
+  Info,
+  Play,
+  SlidersHorizontal,
+  SpeakerSlash,
+  SpinnerGap,
+  Trash,
+  UploadSimple,
+  WarningCircle,
+  Waveform,
+  X,
+} from '@phosphor-icons/react'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
+import { EmptyState } from '@/components/shared/empty-state'
+import { PageHeader } from '@/components/shared/page-header'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Textarea } from '@/components/ui/input'
+import { FieldLabel, FormSelect } from '@/components/ui/select'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
   analyzeMultiChannelAudio,
   formatAudioDuration,
   formatFileSize,
-  type MultiChannelAudioAnalysis,
   SUPPORTED_AUDIO_EXTENSIONS,
+  validateAudioFileMetadata,
+  type MultiChannelAudioAnalysis,
 } from '@/lib/audio/analysis'
+import type { Database } from '@/lib/supabase/database.types'
 import {
-  saveAudioAnalysisAction,
+  deleteAudioAnalysisAction,
+  getAudioAnalysisSignedUrlAction,
+  saveAudioAnalysisWithAudioAction,
 } from './actions'
+
+type AudioAnalysisRow = Database['public']['Tables']['audio_analyses']['Row']
+
+export interface AudioProjectOption {
+  id: string
+  title: string
+  artists?: { name: string } | null
+}
 
 interface AudioAnalysisClientViewProps {
   studioId?: string
   studioName?: string
   userRole?: string
+  projects?: AudioProjectOption[]
+  savedAnalyses?: AudioAnalysisRow[]
 }
 
 export default function AudioAnalysisClientView({
   studioId,
   studioName = 'Muzico Studio',
   userRole = 'engineer',
+  projects = [],
+  savedAnalyses = [],
 }: AudioAnalysisClientViewProps) {
   const [file, setFile] = useState<File | null>(null)
   const [isDecoding, setIsDecoding] = useState<boolean>(false)
@@ -33,12 +81,22 @@ export default function AudioAnalysisClientView({
   const [isDragging, setIsDragging] = useState<boolean>(false)
   const [activeChannelTab, setActiveChannelTab] = useState<'combined' | 'per-channel'>('combined')
 
-  // Save report dialog state
+  // Save report dialog & history state
   const [isSaving, setIsSaving] = useState<boolean>(false)
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [notes, setNotes] = useState<string>('')
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('')
   const [showSaveDialog, setShowSaveDialog] = useState<boolean>(false)
+  const [historyList, setHistoryList] = useState<AudioAnalysisRow[]>(savedAnalyses)
+  const [pendingDeleteAnalysis, setPendingDeleteAnalysis] = useState<AudioAnalysisRow | null>(null)
+  const [isDeleting, setIsDeleting] = useState<boolean>(false)
+  const [loadingUrlId, setLoadingUrlId] = useState<string | null>(null)
+  const [playbackAudio, setPlaybackAudio] = useState<{
+    id: string
+    name: string
+    url: string
+  } | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -47,7 +105,6 @@ export default function AudioAnalysisClientView({
     setValidationWarnings(null)
     setAnalysisResult(null)
 
-    // 1. Preliminary file metadata validation (MIME, size, extension)
     const validation = validateAudioFileMetadata({
       name: selectedFile.name,
       size: selectedFile.size,
@@ -82,23 +139,20 @@ export default function AudioAnalysisClientView({
       }
 
       audioCtx = new AudioContextClass()
-      // Browser Web Audio decoding
       const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer)
 
       setDecodingStep('Computing peak, RMS, crest factor, and silence heuristics...')
 
-      // Extract raw PCM float arrays per channel
       const channelData: Float32Array[] = []
       for (let i = 0; i < audioBuffer.numberOfChannels; i++) {
         channelData.push(audioBuffer.getChannelData(i))
       }
 
-      // Execute pure deterministic analysis
       const analysis = analyzeMultiChannelAudio(
         channelData,
         audioBuffer.sampleRate,
         audioBuffer.duration,
-        120 // 120 SVG waveform bins
+        120
       )
 
       setAnalysisResult(analysis)
@@ -145,15 +199,13 @@ export default function AudioAnalysisClientView({
     setIsDragging(false)
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const droppedFile = e.dataTransfer.files[0]
-      processAudioFile(droppedFile)
+      processAudioFile(e.dataTransfer.files[0])
     }
   }
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      const selected = e.target.files[0]
-      processAudioFile(selected)
+      processAudioFile(e.target.files[0])
     }
   }
 
@@ -174,58 +226,141 @@ export default function AudioAnalysisClientView({
   const handleSave = async () => {
     if (!analysisResult || !file) return
     if (!studioId) {
-      setSaveError('No active studio found. Please join or create a studio before saving reports.')
+      const msg =
+        'No active studio found. Please join or create a studio before saving reports.'
+      setSaveError(msg)
+      toast.error(msg)
       return
     }
     setIsSaving(true)
     setSaveError(null)
     setSaveSuccess(null)
 
-    const res = await saveAudioAnalysisAction({
-      studioId,
-      projectId: null,
-      fileName: file.name,
-      fileSizeBytes: file.size,
-      mimeType: file.type || 'audio/wav',
-      durationSeconds: analysisResult.durationSeconds,
-      sampleRate: analysisResult.sampleRate,
-      channelCount: analysisResult.numberOfChannels,
-      diagnosticsPayload: analysisResult,
-      notes: notes || undefined,
-    })
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('diagnosticsPayload', JSON.stringify(analysisResult))
+    if (selectedProjectId) {
+      fd.append('projectId', selectedProjectId)
+    }
+    if (notes.trim()) {
+      fd.append('notes', notes.trim())
+    }
+
+    const res = await saveAudioAnalysisWithAudioAction(fd)
 
     setIsSaving(false)
-    if (!res.success) {
-      setSaveError(res.error || 'Failed to save analysis report.')
+    if (!res.success || !res.data) {
+      const err = res.error || 'Failed to save analysis report.'
+      setSaveError(err)
+      toast.error(err)
     } else {
-      setSaveSuccess('Audio analysis report successfully saved to studio database!')
+      const okMsg = 'Audio file & DSP diagnostics saved to studio storage.'
+      setSaveSuccess(okMsg)
+      setHistoryList((prev) => [res.data!, ...prev])
       setShowSaveDialog(false)
+      toast.success(okMsg)
+    }
+  }
+
+  const handlePlaySavedAudio = async (item: AudioAnalysisRow) => {
+    setLoadingUrlId(item.id)
+    try {
+      const res = await getAudioAnalysisSignedUrlAction(item.id)
+      if (res.error || !res.signedUrl) {
+        toast.error(res.error || 'Unable to stream saved audio.')
+        return
+      }
+      setPlaybackAudio({ id: item.id, name: item.file_name, url: res.signedUrl })
+    } finally {
+      setLoadingUrlId(null)
+    }
+  }
+
+  const handleDownloadSavedAudio = async (item: AudioAnalysisRow) => {
+    setLoadingUrlId(item.id)
+    try {
+      const res = await getAudioAnalysisSignedUrlAction(item.id)
+      if (res.error || !res.signedUrl) {
+        toast.error(res.error || 'Unable to download saved audio.')
+        return
+      }
+      const a = document.createElement('a')
+      a.href = res.signedUrl
+      a.download = item.file_name
+      a.rel = 'noopener noreferrer'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+    } finally {
+      setLoadingUrlId(null)
+    }
+  }
+
+  const confirmDeleteSavedAnalysis = async () => {
+    if (!pendingDeleteAnalysis || isDeleting) return
+    const target = pendingDeleteAnalysis
+    setIsDeleting(true)
+    try {
+      const res = await deleteAudioAnalysisAction(target.id)
+      setPendingDeleteAnalysis(null)
+      if (!res.success) {
+        toast.error(res.error || 'Failed to delete analysis report.')
+      } else {
+        setHistoryList((prev) => prev.filter((item) => item.id !== target.id))
+        if (playbackAudio?.id === target.id) {
+          setPlaybackAudio(null)
+        }
+        toast.success(`Deleted "${target.file_name}"`)
+      }
+    } finally {
+      setIsDeleting(false)
     }
   }
 
   return (
-    <div className="animate-fade-in space-y-8">
-      {/* Header */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Audio Engineering Console"
+        badge={
+          <Badge variant="gold" className="font-mono">
+            {studioName}
+          </Badge>
+        }
+        description="Deterministic in-browser DSP metering for sample peak headroom, broadband RMS, crest factor, and silence heuristics."
+        actions={
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold text-text-primary">Audio Analysis</h1>
-            <span className="rounded-full bg-accent-600/20 px-2.5 py-0.5 text-xs font-medium text-accent-400 border border-accent-500/30">
-              {studioName}
-            </span>
+            {userRole && (
+              <Badge variant="outline" className="capitalize font-mono">
+                Role: {userRole}
+              </Badge>
+            )}
+            {analysisResult && file && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleReset}
+                >
+                  <ArrowCounterClockwise className="size-3.5" />
+                  Reset
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setShowSaveDialog(true)}
+                  disabled={isSaving}
+                >
+                  <FloppyDisk className="size-3.5" />
+                  Save Report
+                </Button>
+              </>
+            )}
           </div>
-          <p className="mt-1 text-sm text-text-secondary">
-            In-browser DSP metering, sample peak analysis, and mix dynamic diagnostics.
-          </p>
-        </div>
-        {userRole && (
-          <span className="self-start rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-medium text-white/60 capitalize">
-            Role: {userRole}
-          </span>
-        )}
-      </div>
+        }
+      />
 
-      {/* Upload Dropzone */}
+      {/* Mastering Upload Dropzone */}
       <div
         role="button"
         tabIndex={0}
@@ -240,11 +375,11 @@ export default function AudioAnalysisClientView({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         onClick={() => !isDecoding && fileInputRef.current?.click()}
-        className={`relative flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-accent-500/50 ${
+        className={`group relative flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/50 ${
           isDragging
-            ? 'border-accent-500 bg-accent-500/10'
-            : 'border-border-default bg-bg-secondary hover:border-accent-500/50 hover:bg-bg-elevated'
-        } ${isDecoding ? 'opacity-60 cursor-not-allowed pointer-events-none' : ''}`}
+            ? 'border-accent-400 bg-accent-500/10'
+            : 'border-border-default bg-bg-secondary/80 hover:border-accent-500/50 hover:bg-bg-elevated/60'
+        } ${isDecoding ? 'pointer-events-none cursor-not-allowed opacity-60' : ''}`}
       >
         <input
           ref={fileInputRef}
@@ -255,553 +390,676 @@ export default function AudioAnalysisClientView({
           disabled={isDecoding}
         />
 
-        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-600/20 text-accent-400 mb-3 border border-accent-500/30">
-          <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-            />
-          </svg>
+        <div className="mb-3 flex size-12 items-center justify-center rounded-xl border border-accent-500/30 bg-accent-500/10 text-accent-400 transition-transform group-hover:scale-105">
+          {file ? (
+            <Waveform weight="duotone" className="size-6" />
+          ) : (
+            <UploadSimple weight="duotone" className="size-6" />
+          )}
         </div>
 
-        <h3 className="text-base font-semibold text-text-primary">
-          {file ? `Selected: ${file.name}` : 'Drop master audio file or click to browse'}
-        </h3>
-        <p className="mt-1 text-xs text-text-secondary max-w-md">
-          Supported formats: {SUPPORTED_AUDIO_EXTENSIONS.join(', ')} • Maximum file size: 50 MiB.
+        <h2 className="text-base font-semibold text-text-primary">
+          {file ? `Loaded: ${file.name}` : 'Drop master audio file or click to load'}
+        </h2>
+        <p className="mt-1 max-w-md text-xs text-text-secondary">
+          Client-side Web Audio analysis only — raw audio stays on your workstation (max 50 MiB).
         </p>
 
         <div className="mt-4 flex flex-wrap justify-center gap-1.5">
           {['WAV', 'MP3', 'FLAC', 'OGG', 'AAC'].map((fmt) => (
-            <span
-              key={fmt}
-              className="rounded bg-white/5 px-2 py-0.5 text-[10px] font-mono text-white/50 border border-white/5"
-            >
+            <Badge key={fmt} variant="outline" className="font-mono text-[10px] text-text-muted">
               {fmt}
-            </span>
+            </Badge>
           ))}
         </div>
       </div>
 
-      {/* Decoding Loading State */}
+      {/* Decoding State */}
       {isDecoding && (
-        <div className="rounded-xl border border-accent-500/30 bg-accent-600/10 p-5 animate-pulse">
-          <div className="flex items-center gap-3">
-            <svg
-              className="h-5 w-5 animate-spin text-accent-400 shrink-0"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="4"
-              />
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-              />
-            </svg>
-            <div className="flex-1">
-              <h4 className="text-sm font-semibold text-text-primary">Analyzing Audio Stream...</h4>
-              <p className="text-xs text-accent-300 mt-0.5">{decodingStep}</p>
+        <Card className="border-accent-500/30 bg-accent-500/5">
+          <CardContent className="flex items-center gap-3 p-4">
+            <SpinnerGap className="size-5 shrink-0 animate-spin text-accent-400" />
+            <div>
+              <p className="text-sm font-semibold text-text-primary">
+                Processing Audio Signal...
+              </p>
+              <p className="mt-0.5 font-mono text-xs text-accent-300">{decodingStep}</p>
             </div>
-          </div>
-        </div>
+          </CardContent>
+        </Card>
       )}
 
-      {/* Validation / Error Banner */}
+      {/* Validation Error */}
       {validationError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-red-300 flex items-start gap-3">
-          <svg className="h-5 w-5 shrink-0 text-red-400 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <div className="text-xs leading-relaxed flex-1">
-            <span className="font-bold text-red-200">Analysis Error: </span>
-            {validationError}
-          </div>
-          <button
-            onClick={() => setValidationError(null)}
-            className="text-red-400 hover:text-red-300 text-xs font-semibold ml-2 cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
+        <Card className="border-status-error/30 bg-status-error/10">
+          <CardContent className="flex items-start justify-between gap-3 p-4">
+            <div className="flex items-start gap-2.5 text-xs text-status-error">
+              <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
+              <div>
+                <span className="font-semibold">Analysis Error: </span>
+                <span>{validationError}</span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Dismiss error"
+              onClick={() => setValidationError(null)}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </CardContent>
+        </Card>
       )}
 
-      {/* Validation Warnings */}
+      {/* Warnings */}
       {validationWarnings && validationWarnings.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-200 text-xs flex items-start gap-3">
-          <svg className="h-5 w-5 shrink-0 text-amber-400 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <div className="space-y-1">
-            {validationWarnings.map((w, i) => (
-              <p key={i}>{w}</p>
-            ))}
-          </div>
-        </div>
+        <Card className="border-status-warning/30 bg-status-warning/10">
+          <CardContent className="flex items-start gap-2.5 p-4 text-xs text-status-warning">
+            <Info weight="fill" className="mt-0.5 size-4 shrink-0" />
+            <div className="space-y-1">
+              {validationWarnings.map((w, i) => (
+                <p key={i}>{w}</p>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
       )}
 
-      {/* Diagnostic Results Section */}
+      {/* Diagnostic Results */}
       {analysisResult && file && (
-        <div className="space-y-6">
-          {/* Session Notice & Actions Bar */}
-          <div className="rounded-xl border border-accent-500/30 bg-accent-600/5 p-4 text-xs text-text-secondary flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="inline-block h-2 w-2 rounded-full bg-accent-400 animate-pulse" />
-              <span>DSP measurements computed in browser memory. Metadata-only persistence ready.</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowSaveDialog(!showSaveDialog)}
-                disabled={isSaving}
-                className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-bg-primary hover:bg-accent-300 transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {isSaving ? 'Saving...' : 'Save to Studio Database'}
-              </button>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 hover:bg-white/10 transition-colors"
-              >
-                Clear Analysis
-              </button>
-            </div>
-          </div>
-
-          {/* Save Status / Error Feedback */}
+        <div className="space-y-5">
           {saveSuccess && (
-            <div className="rounded-xl border border-green-500/30 bg-green-500/10 p-3 text-xs text-green-300 flex items-center justify-between">
+            <div className="flex items-center justify-between rounded-lg border border-status-success/30 bg-status-success/10 px-4 py-2.5 text-xs text-status-success">
               <span>{saveSuccess}</span>
-              <button onClick={() => setSaveSuccess(null)} className="text-green-400 hover:text-green-200">✕</button>
+              <button
+                type="button"
+                aria-label="Dismiss message"
+                onClick={() => setSaveSuccess(null)}
+                className="text-status-success/80 hover:text-status-success cursor-pointer"
+              >
+                <X className="size-3.5" />
+              </button>
             </div>
           )}
           {saveError && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300 flex items-center justify-between">
+            <div className="flex items-center justify-between rounded-lg border border-status-error/30 bg-status-error/10 px-4 py-2.5 text-xs text-status-error">
               <span>{saveError}</span>
-              <button onClick={() => setSaveError(null)} className="text-red-400 hover:text-red-200">✕</button>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setSaveError(null)}
+                className="text-status-error/80 hover:text-status-error cursor-pointer"
+              >
+                <X className="size-3.5" />
+              </button>
             </div>
           )}
 
-          {/* Save Report Options Panel */}
-          {showSaveDialog && (
-            <div className="glass-card rounded-xl p-4 border border-accent-500/30 space-y-3 bg-bg-surface">
-              <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider">Save Analysis Report</h4>
-              <p className="text-xs text-text-muted">
-                {studioId ? (
-                  <>Save audio diagnostics metadata to studio <strong>{studioName}</strong>. Raw audio is never uploaded.</>
-                ) : (
-                  <span className="text-status-warning font-medium">No active studio found. Please join or create a studio before saving reports.</span>
-                )}
-              </p>
-              <div>
-                <label className="block text-[11px] font-medium text-text-secondary mb-1">
-                  Engineer Notes (Optional)
-                </label>
-                <textarea
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="e.g. Master vocal bus punch check, mix revision 2 notes..."
-                  className="w-full rounded-lg border border-border-subtle bg-bg-elevated px-3 py-2 text-xs text-text-primary focus:border-accent-500 focus:outline-none resize-none h-16"
-                  maxLength={500}
-                />
+          {/* File Readout Strip + Channel Mode Switcher */}
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="size-2 rounded-full bg-status-success" />
+                  <h3 className="truncate text-base font-semibold text-text-primary">
+                    {file.name}
+                  </h3>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-text-secondary">
+                  <span>
+                    Size: <strong className="text-text-primary">{formatFileSize(file.size)}</strong>
+                  </span>
+                  <span>
+                    Duration:{' '}
+                    <strong className="text-text-primary">
+                      {formatAudioDuration(analysisResult.durationSeconds)}
+                    </strong>{' '}
+                    ({analysisResult.durationSeconds}s)
+                  </span>
+                  <span>
+                    Sample Rate:{' '}
+                    <strong className="text-text-primary">
+                      {analysisResult.sampleRate.toLocaleString()} Hz
+                    </strong>
+                  </span>
+                  <span>
+                    Channels:{' '}
+                    <strong className="text-text-primary">
+                      {analysisResult.numberOfChannels === 1
+                        ? 'Mono (1ch)'
+                        : `${analysisResult.numberOfChannels}ch Stereo`}
+                    </strong>
+                  </span>
+                </div>
               </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowSaveDialog(false)}
-                  className="rounded-lg border border-white/10 px-3 py-1 text-xs text-text-muted hover:bg-white/5"
+
+              {analysisResult.numberOfChannels > 1 && (
+                <Tabs
+                  value={activeChannelTab}
+                  onValueChange={(v) => setActiveChannelTab(v as 'combined' | 'per-channel')}
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={isSaving || !studioId}
-                  className="rounded-lg bg-accent-600 px-4 py-1 text-xs font-semibold text-bg-primary hover:bg-accent-300 disabled:opacity-50 cursor-pointer"
-                >
-                  {isSaving ? 'Saving...' : 'Confirm Save'}
-                </button>
+                  <TabsList>
+                    <TabsTrigger value="combined">Combined Master</TabsTrigger>
+                    <TabsTrigger value="per-channel">Channel Breakdown</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Calibrated Waveform Contour Display */}
+          <Card>
+            <CardContent className="space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-text-tertiary">
+                  <SlidersHorizontal className="size-3.5 text-accent-400" />
+                  Dynamic Waveform Contour (Peak Normalized)
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">
+                  Red bars indicate near-full-scale amplitude (≥ 0.9999)
+                </span>
               </div>
-            </div>
-          )}
 
-          {/* File Overview Bar */}
-          <div className="glass-card rounded-xl p-5 border border-border-subtle flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-bold text-text-primary break-all">{file.name}</h2>
-              <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-text-secondary">
-                <span>Size: <strong className="text-white/90">{formatFileSize(file.size)}</strong></span>
-                <span>•</span>
-                <span>Duration: <strong className="text-white/90">{formatAudioDuration(analysisResult.durationSeconds)}</strong> ({analysisResult.durationSeconds}s)</span>
-                <span>•</span>
-                <span>Sample Rate: <strong className="text-white/90">{analysisResult.sampleRate.toLocaleString()} Hz</strong></span>
-                <span>•</span>
-                <span>Channels: <strong className="text-white/90">{analysisResult.numberOfChannels === 1 ? '1 Channel (Mono)' : `${analysisResult.numberOfChannels} Channels (Stereo)`}</strong></span>
+              <div className="flex h-28 w-full items-center rounded-lg border border-border-default bg-bg-primary p-2.5">
+                <svg className="h-full w-full" preserveAspectRatio="none" viewBox="0 0 120 100">
+                  {analysisResult.waveformPeaks.map((peak, idx) => {
+                    const barHeight = Math.max(3, peak * 90)
+                    const y = 50 - barHeight / 2
+                    const isClipping = peak >= 0.9999
+                    const isHigh = peak >= 0.89
+
+                    return (
+                      <rect
+                        key={idx}
+                        x={idx}
+                        y={y}
+                        width={0.75}
+                        height={barHeight}
+                        rx={0.3}
+                        fill={isClipping ? '#D64040' : isHigh ? '#F8AF0D' : '#F2BA49'}
+                        opacity={isClipping ? 1.0 : isHigh ? 0.9 : 0.75}
+                      />
+                    )
+                  })}
+                </svg>
               </div>
-            </div>
+            </CardContent>
+          </Card>
 
-            {analysisResult.numberOfChannels > 1 && (
-              <div className="flex rounded-lg border border-white/10 bg-black/40 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setActiveChannelTab('combined')}
-                  className={`rounded-md px-3 py-1 font-medium transition-colors ${
-                    activeChannelTab === 'combined'
-                      ? 'bg-accent-600 text-bg-primary'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                >
-                  Combined Master
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveChannelTab('per-channel')}
-                  className={`rounded-md px-3 py-1 font-medium transition-colors ${
-                    activeChannelTab === 'per-channel'
-                      ? 'bg-accent-600 text-bg-primary'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                >
-                  Channel Breakdown
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* SVG Waveform Visualization */}
-          <div className="glass-card rounded-xl p-5 border border-border-subtle space-y-3">
-            <div className="flex items-center justify-between text-xs text-text-secondary">
-              <span className="font-semibold uppercase tracking-wider text-[11px] text-text-tertiary">
-                Dynamic Waveform Contour (Peak Normalized)
-              </span>
-              <span className="text-[11px] text-white/50">
-                Red highlights indicate near-full-scale amplitude (≥ 0.9999)
-              </span>
-            </div>
-
-            <div className="h-28 w-full rounded-lg bg-bg-primary border border-border-default p-2 flex items-center">
-              <svg className="w-full h-full" preserveAspectRatio="none" viewBox="0 0 120 100">
-                {analysisResult.waveformPeaks.map((peak, idx) => {
-                  const barHeight = Math.max(3, peak * 90)
-                  const y = 50 - barHeight / 2
-                  const isClipping = peak >= 0.9999
-                  const isHigh = peak >= 0.89
-
-                  return (
-                    <rect
-                      key={idx}
-                      x={idx}
-                      y={y}
-                      width={0.75}
-                      height={barHeight}
-                      rx={0.3}
-                      fill={isClipping ? '#D64040' : isHigh ? '#F8AF0D' : '#F2BA49'}
-                      opacity={isClipping ? 1.0 : isHigh ? 0.9 : 0.75}
-                    />
-                  )
-                })}
-              </svg>
-            </div>
-          </div>
-
-          {/* Primary Metric Grid (Combined View) */}
+          {/* Primary Telemetry Grid */}
           {activeChannelTab === 'combined' && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {/* Metric 1: Sample Peak */}
-              <div className="glass-card rounded-xl p-4 border border-border-subtle flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-                      Sample Peak
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
-                        analysisResult.combinedMetrics.samplePeakDbfs >= 0.0
-                          ? 'bg-status-error/20 text-status-error border-status-error/30'
+              {/* Sample Peak */}
+              <Card>
+                <CardContent className="flex h-full flex-col justify-between p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                        Sample Peak
+                      </span>
+                      <Badge
+                        variant={
+                          analysisResult.combinedMetrics.samplePeakDbfs >= 0.0
+                            ? 'destructive'
+                            : analysisResult.combinedMetrics.samplePeakDbfs >= -0.5
+                            ? 'warning'
+                            : 'gold'
+                        }
+                        className="text-[10px]"
+                      >
+                        {analysisResult.combinedMetrics.samplePeakDbfs >= 0.0
+                          ? '0 dBFS Hit'
                           : analysisResult.combinedMetrics.samplePeakDbfs >= -0.5
-                          ? 'bg-accent-700/20 text-accent-400 border-accent-700/30'
-                          : 'bg-accent-600/20 text-accent-300 border-accent-600/30'
-                      }`}
-                    >
-                      {analysisResult.combinedMetrics.samplePeakDbfs >= 0.0
-                        ? '0 dBFS Hit'
-                        : analysisResult.combinedMetrics.samplePeakDbfs >= -0.5
-                        ? 'Near Ceiling'
-                        : 'Clean Headroom'}
-                    </span>
+                          ? 'Near Ceiling'
+                          : 'Clean Headroom'}
+                      </Badge>
+                    </div>
+                    <p className="mt-3 font-mono text-2xl font-bold tabular-nums text-text-primary">
+                      {analysisResult.combinedMetrics.samplePeakDbfs.toFixed(2)}{' '}
+                      <span className="text-xs font-normal text-text-secondary">dBFS</span>
+                    </p>
                   </div>
-                  <div className="mt-3 text-2xl font-bold font-mono text-text-primary">
-                    {analysisResult.combinedMetrics.samplePeakDbfs.toFixed(2)}{' '}
-                    <span className="text-xs font-sans text-text-secondary font-normal">dBFS</span>
-                  </div>
-                </div>
-                <p className="mt-3 text-[11px] text-text-secondary leading-normal">
-                  Peak sample value. (Discrete sample peak, not inter-sample True Peak).
-                </p>
-              </div>
+                  <p className="mt-3 text-[11px] leading-relaxed text-text-secondary">
+                    Discrete peak sample value (not inter-sample True Peak).
+                  </p>
+                </CardContent>
+              </Card>
 
-              {/* Metric 2: Broadband RMS */}
-              <div className="glass-card rounded-xl p-4 border border-border-subtle flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-                      Broadband RMS
-                    </span>
-                    <span className="rounded-full bg-bg-elevated px-2 py-0.5 text-[10px] font-semibold text-text-muted border border-border-subtle">
-                      Unweighted
-                    </span>
+              {/* Broadband RMS */}
+              <Card>
+                <CardContent className="flex h-full flex-col justify-between p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                        Broadband RMS
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">
+                        Unweighted
+                      </Badge>
+                    </div>
+                    <p className="mt-3 font-mono text-2xl font-bold tabular-nums text-text-primary">
+                      {analysisResult.combinedMetrics.broadbandRmsDbfs.toFixed(2)}{' '}
+                      <span className="text-xs font-normal text-text-secondary">dBFS</span>
+                    </p>
                   </div>
-                  <div className="mt-3 text-2xl font-bold font-mono text-text-primary">
-                    {analysisResult.combinedMetrics.broadbandRmsDbfs.toFixed(2)}{' '}
-                    <span className="text-xs font-sans text-text-secondary font-normal">dBFS</span>
-                  </div>
-                </div>
-                <p className="mt-3 text-[11px] text-text-secondary leading-normal">
-                  Root mean square across full signal. (Unweighted broadband RMS, not LUFS).
-                </p>
-              </div>
+                  <p className="mt-3 text-[11px] leading-relaxed text-text-secondary">
+                    Full-spectrum root mean square amplitude (not K-weighted LUFS).
+                  </p>
+                </CardContent>
+              </Card>
 
-              {/* Metric 3: Crest Factor */}
-              <div className="glass-card rounded-xl p-4 border border-border-subtle flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-                      Crest Factor
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
-                        analysisResult.combinedMetrics.crestFactorDb >= 14
-                          ? 'bg-accent-800/20 text-accent-200 border-accent-800/30'
+              {/* Crest Factor */}
+              <Card>
+                <CardContent className="flex h-full flex-col justify-between p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                        Crest Factor
+                      </span>
+                      <Badge
+                        variant={
+                          analysisResult.combinedMetrics.crestFactorDb >= 14
+                            ? 'info'
+                            : analysisResult.combinedMetrics.crestFactorDb >= 8
+                            ? 'magenta'
+                            : 'warning'
+                        }
+                        className="text-[10px]"
+                      >
+                        {analysisResult.combinedMetrics.crestFactorDb >= 14
+                          ? 'High Dynamic'
                           : analysisResult.combinedMetrics.crestFactorDb >= 8
-                          ? 'bg-magenta-wine/20 text-magenta border-magenta-wine/30'
-                          : 'bg-accent-700/20 text-accent-400 border-accent-700/30'
-                      }`}
-                    >
-                      {analysisResult.combinedMetrics.crestFactorDb >= 14
-                        ? 'High Dynamic'
-                        : analysisResult.combinedMetrics.crestFactorDb >= 8
-                        ? 'Commercial Mix'
-                        : 'Heavily Limited'}
-                    </span>
+                          ? 'Commercial Mix'
+                          : 'Heavily Limited'}
+                      </Badge>
+                    </div>
+                    <p className="mt-3 font-mono text-2xl font-bold tabular-nums text-text-primary">
+                      {analysisResult.combinedMetrics.crestFactorDb.toFixed(2)}{' '}
+                      <span className="text-xs font-normal text-text-secondary">dB</span>
+                    </p>
                   </div>
-                  <div className="mt-3 text-2xl font-bold font-mono text-text-primary">
-                    {analysisResult.combinedMetrics.crestFactorDb.toFixed(2)}{' '}
-                    <span className="text-xs font-sans text-text-secondary font-normal">dB</span>
-                  </div>
-                </div>
-                <p className="mt-3 text-[11px] text-text-secondary leading-normal">
-                  Dynamic range ratio (Peak dBFS − RMS dBFS).
-                </p>
-              </div>
+                  <p className="mt-3 text-[11px] leading-relaxed text-text-secondary">
+                    Dynamic range headroom ratio (Peak dBFS − RMS dBFS).
+                  </p>
+                </CardContent>
+              </Card>
 
-              {/* Metric 4: Near-Full-Scale Samples */}
-              <div className="glass-card rounded-xl p-4 border border-border-subtle flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-                      Near Full-Scale
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
-                        analysisResult.combinedMetrics.isNearFullScaleDetected
-                          ? 'bg-status-error/20 text-status-error border-status-error/30'
-                          : 'bg-accent-600/20 text-accent-300 border-accent-600/30'
-                      }`}
-                    >
-                      {analysisResult.combinedMetrics.isNearFullScaleDetected ? 'Detected' : 'None'}
-                    </span>
+              {/* Near Full Scale */}
+              <Card>
+                <CardContent className="flex h-full flex-col justify-between p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                        Near Full-Scale
+                      </span>
+                      <Badge
+                        variant={
+                          analysisResult.combinedMetrics.isNearFullScaleDetected
+                            ? 'destructive'
+                            : 'success'
+                        }
+                        className="text-[10px]"
+                      >
+                        {analysisResult.combinedMetrics.isNearFullScaleDetected
+                          ? 'Detected'
+                          : 'Clean'}
+                      </Badge>
+                    </div>
+                    <p className="mt-3 font-mono text-2xl font-bold tabular-nums text-text-primary">
+                      {analysisResult.combinedMetrics.nearFullScaleSampleCount.toLocaleString()}{' '}
+                      <span className="text-xs font-normal text-text-secondary">
+                        ({analysisResult.combinedMetrics.nearFullScaleRatio.toFixed(4)}%)
+                      </span>
+                    </p>
                   </div>
-                  <div className="mt-3 text-2xl font-bold font-mono text-text-primary">
-                    {analysisResult.combinedMetrics.nearFullScaleSampleCount.toLocaleString()}{' '}
-                    <span className="text-xs font-sans text-text-secondary font-normal">
-                      samples ({analysisResult.combinedMetrics.nearFullScaleRatio.toFixed(4)}%)
-                    </span>
-                  </div>
-                </div>
-                <p className="mt-3 text-[11px] text-text-secondary leading-normal">
-                  Samples with |x| ≥ 0.9999. (Diagnostic clipping flag, not proof of analog clipping).
-                </p>
-              </div>
+                  <p className="mt-3 text-[11px] leading-relaxed text-text-secondary">
+                    Samples at |x| ≥ 0.9999 diagnostic threshold.
+                  </p>
+                </CardContent>
+              </Card>
             </div>
           )}
 
-          {/* Per-Channel Breakdown View */}
+          {/* Per-Channel Breakdown */}
           {activeChannelTab === 'per-channel' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {analysisResult.channelAnalyses.map((ch, idx) => (
-                <div key={idx} className="glass-card rounded-xl p-5 border border-border-subtle space-y-4">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                    <h3 className="text-sm font-bold text-text-primary">
-                      {idx === 0 ? 'Left Channel (Ch 1)' : 'Right Channel (Ch 2)'}
-                    </h3>
-                    <span className="text-xs font-mono text-accent-400">
-                      Peak: {ch.metrics.samplePeakDbfs.toFixed(2)} dBFS
-                    </span>
-                  </div>
+                <Card key={idx}>
+                  <CardContent className="space-y-4 p-5">
+                    <div className="flex items-center justify-between border-b border-border-subtle pb-3">
+                      <h3 className="text-sm font-semibold text-text-primary">
+                        {idx === 0 ? 'Left Channel (Ch 1)' : 'Right Channel (Ch 2)'}
+                      </h3>
+                      <span className="font-mono text-xs text-accent-400">
+                        Peak: {ch.metrics.samplePeakDbfs.toFixed(2)} dBFS
+                      </span>
+                    </div>
 
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/5">
-                      <span className="text-text-secondary block">Sample Peak</span>
-                      <strong className="text-sm font-mono text-white mt-1 block">
-                        {ch.metrics.samplePeakDbfs.toFixed(2)} dBFS
-                      </strong>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
+                        <span className="block text-text-tertiary">Sample Peak</span>
+                        <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                          {ch.metrics.samplePeakDbfs.toFixed(2)} dBFS
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
+                        <span className="block text-text-tertiary">Broadband RMS</span>
+                        <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                          {ch.metrics.broadbandRmsDbfs.toFixed(2)} dBFS
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
+                        <span className="block text-text-tertiary">Crest Factor</span>
+                        <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                          {ch.metrics.crestFactorDb.toFixed(2)} dB
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-border-subtle bg-bg-surface p-3">
+                        <span className="block text-text-tertiary">Near-Full-Scale</span>
+                        <strong
+                          className={`mt-1 block font-mono text-sm tabular-nums ${
+                            ch.metrics.isNearFullScaleDetected
+                              ? 'text-status-error'
+                              : 'text-accent-400'
+                          }`}
+                        >
+                          {ch.metrics.nearFullScaleSampleCount.toLocaleString()}
+                        </strong>
+                      </div>
                     </div>
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/5">
-                      <span className="text-text-secondary block">Broadband RMS</span>
-                      <strong className="text-sm font-mono text-white mt-1 block">
-                        {ch.metrics.broadbandRmsDbfs.toFixed(2)} dBFS
-                      </strong>
-                    </div>
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/5">
-                      <span className="text-text-secondary block">Crest Factor</span>
-                      <strong className="text-sm font-mono text-white mt-1 block">
-                        {ch.metrics.crestFactorDb.toFixed(2)} dB
-                      </strong>
-                    </div>
-                    <div className="rounded-lg bg-black/30 p-2.5 border border-white/5">
-                      <span className="text-text-secondary block">Near-Full-Scale</span>
-                      <strong className={`text-sm font-mono mt-1 block ${ch.metrics.isNearFullScaleDetected ? 'text-status-error' : 'text-accent-400'}`}>
-                        {ch.metrics.nearFullScaleSampleCount.toLocaleString()}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
+                  </CardContent>
+                </Card>
               ))}
             </div>
           )}
 
-          {/* Low-Level Audio & Silence Analysis */}
-          <div className="glass-card rounded-xl p-5 border border-border-subtle">
-            <h3 className="text-sm font-bold text-text-primary flex items-center gap-2">
-              <svg className="h-4 w-4 text-accent-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
-              </svg>
-              Low-Level Audio & Silence Inspection (Heuristic)
-            </h3>
-            <p className="mt-1 text-xs text-text-secondary leading-relaxed">
-              Detects continuous regions below −60 dBFS for at least 500 ms. This heuristic identifies silent gaps,
-              extended fades, or trailing blank space, but does not indicate zero-value digital silence.
-            </p>
+          {/* Silence Inspection */}
+          <Card>
+            <CardContent className="p-5">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
+                <SpeakerSlash weight="duotone" className="size-4 text-accent-400" />
+                Low-Level Audio & Silence Inspection (Heuristic)
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-text-secondary">
+                Detects continuous regions below −60 dBFS for at least 500 ms to flag extended fades,
+                blank intro gaps, or trailing outro tails.
+              </p>
 
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="rounded-lg bg-black/30 p-3 border border-white/5 text-xs">
-                <span className="text-text-secondary block">Leading Silence (Start)</span>
-                <strong className="text-sm font-mono text-white mt-1 block">
-                  {analysisResult.combinedMetrics.leadingSilenceSeconds.toFixed(2)} s
-                </strong>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3 text-xs">
+                  <span className="block text-text-tertiary">Leading Silence (Start)</span>
+                  <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                    {analysisResult.combinedMetrics.leadingSilenceSeconds.toFixed(2)} s
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3 text-xs">
+                  <span className="block text-text-tertiary">Trailing Silence (Outro)</span>
+                  <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                    {analysisResult.combinedMetrics.trailingSilenceSeconds.toFixed(2)} s
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-border-subtle bg-bg-surface p-3 text-xs">
+                  <span className="block text-text-tertiary">Total Low-Level Duration</span>
+                  <strong className="mt-1 block font-mono text-sm tabular-nums text-text-primary">
+                    {analysisResult.combinedMetrics.totalLowLevelSeconds.toFixed(2)} s
+                  </strong>
+                </div>
               </div>
-              <div className="rounded-lg bg-black/30 p-3 border border-white/5 text-xs">
-                <span className="text-text-secondary block">Trailing Silence (Outro)</span>
-                <strong className="text-sm font-mono text-white mt-1 block">
-                  {analysisResult.combinedMetrics.trailingSilenceSeconds.toFixed(2)} s
-                </strong>
-              </div>
-              <div className="rounded-lg bg-black/30 p-3 border border-white/5 text-xs">
-                <span className="text-text-secondary block">Total Low-Level Duration</span>
-                <strong className="text-sm font-mono text-white mt-1 block">
-                  {analysisResult.combinedMetrics.totalLowLevelSeconds.toFixed(2)} s
-                </strong>
-              </div>
-            </div>
-          </div>
+            </CardContent>
+          </Card>
 
-          {/* Technical Limitations & Engineering Standards Note */}
-          <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-xs text-white/70 leading-relaxed space-y-2">
-            <h4 className="font-semibold text-white/90 uppercase tracking-wider text-[11px]">
-              Audio Engineering Standards & Limitations Notice
-            </h4>
-            <p>
-              • <strong>Sample Peak vs. True Peak</strong>: The sample peak displayed here represents the highest discrete numerical
-              sample value (20 · log10 max |sample|). It does not perform 4× oversampling interpolation required for ITU-R BS.1770
-              True Peak (dBTP) metering.
-            </p>
-            <p>
-              • <strong>Broadband RMS vs. Integrated LUFS</strong>: The RMS metric is an unweighted root-mean-square amplitude calculation
-              across the full audible spectrum. It does not apply K-weighting filters or silence gating defined by broadcast standards (EBU R128 / ITU-R BS.1770).
-            </p>
-            <p>
-              • <strong>Near-Full-Scale Indicator</strong>: Samples reaching |sample| &ge; 0.9999 indicate digital ceiling saturation.
-              This acts as a diagnostic flag for clipping, but cannot determine if distortion is perceptually audible.
-            </p>
-            <p>
-              • <strong>Browser Decoding</strong>: Audio decoding is performed via your browser&apos;s native Web Audio API. Codec support
-              varies across browsers (for instance, certain FLAC or AAC profiles depend on OS decoders).
-            </p>
-          </div>
+          {/* Engineering Standards Disclosure */}
+          <Card className="bg-bg-surface/60">
+            <CardContent className="space-y-2 p-4 text-xs leading-relaxed text-text-secondary">
+              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-text-primary">
+                Audio Engineering Standards & Limitations
+              </h4>
+              <p>
+                • <strong className="text-text-primary">Sample Peak vs. True Peak:</strong>{' '}
+                Displays discrete sample peak (20 · log10 max |sample|), without 4× oversampling
+                interpolation required for ITU-R BS.1770 dBTP.
+              </p>
+              <p>
+                • <strong className="text-text-primary">Broadband RMS vs. Integrated LUFS:</strong>{' '}
+                Unweighted full-spectrum RMS, without K-weighting filters or silence gating defined
+                by EBU R128.
+              </p>
+              <p>
+                • <strong className="text-text-primary">Near-Full-Scale Indicator:</strong> Diagnostic
+                ceiling flag for samples with |sample| ≥ 0.9999.
+              </p>
+              <p>
+                • <strong className="text-text-primary">Browser Decoding:</strong> Performed via native
+                Web Audio API; codec coverage depends on host OS decoders.
+              </p>
+            </CardContent>
+          </Card>
         </div>
       )}
 
-      {/* Planned Feature Architecture Cards */}
-      <div className="pt-4 border-t border-border-subtle">
-        <h2 className="mb-4 text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-          Planned Future DSP & AI Modules (Backend Roadmap)
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <PlannedFeatureCard
-            title="Integrated LUFS Metering"
-            description="True-peak and integrated loudness analysis compliant with streaming standards (Spotify, Apple Music, YouTube)."
-            status="Backend Pending"
-          />
-          <PlannedFeatureCard
-            title="Spectral Balance & EQ Curve"
-            description="Real-time FFT frequency response analysis to detect mud, harshness, or low-end buildup in tracking rooms."
-            status="In Development"
-          />
-          <PlannedFeatureCard
-            title="Stereo Correlation & Phase"
-            description="Mono-compatibility checks and stereo field vector scope metering to safeguard vinyl and broadcast cuts."
-            status="In Development"
-          />
-          <PlannedFeatureCard
-            title="Dynamic Range Inspection"
-            description="Crest-factor and micro-dynamic punch monitoring across stem groups and master buses."
-            status="Planned"
-          />
-          <PlannedFeatureCard
-            title="Reference Track Matching"
-            description="Compare your mix curves against commercial reference tracks with spectral difference visualization."
-            status="Planned"
-          />
-          <PlannedFeatureCard
-            title="AI Stem Separation"
-            description="Demucs-powered deep learning isolation for vocals, drums, bass, and other acoustic instruments."
-            status="Research"
-          />
+      {/* Saved Studio Audio Analyses History */}
+      <div className="border-t border-border-subtle pt-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-text-primary">
+              Saved Audio Analysis Reports
+            </h2>
+            <p className="mt-0.5 text-xs text-text-muted">
+              Persisted DSP diagnostics and private audio files stored for {studioName}.
+            </p>
+          </div>
+          <Badge variant="outline" className="font-mono">
+            {historyList.length} Saved
+          </Badge>
         </div>
-      </div>
-    </div>
-  )
-}
 
-function PlannedFeatureCard({
-  title,
-  description,
-  status,
-}: {
-  title: string
-  description: string
-  status: string
-}) {
-  return (
-    <div className="glass-card rounded-xl p-5 border border-border-subtle">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-text-primary">{title}</h3>
-        <span className="rounded-full bg-bg-elevated px-2 py-0.5 text-[10px] font-semibold text-text-muted border border-border-subtle">
-          {status}
-        </span>
+        {playbackAudio && (
+          <Card className="border-accent-500/30 bg-bg-surface">
+            <CardContent className="p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="truncate font-mono text-xs text-accent-400">
+                  Streaming: {playbackAudio.name}
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Close player"
+                  onClick={() => setPlaybackAudio(null)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+              <audio controls src={playbackAudio.url} className="h-9 w-full" />
+            </CardContent>
+          </Card>
+        )}
+
+        {historyList.length === 0 ? (
+          <EmptyState
+            icon={<Waveform weight="duotone" className="size-6 text-accent-400" />}
+            title="No saved audio reports yet"
+            description="Analyze a mix above and save the report to store both DSP metrics and the source audio file."
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {historyList.map((item) => {
+              const linkedProject = projects.find((p) => p.id === item.project_id)
+              return (
+                <Card key={item.id}>
+                  <CardContent className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-text-primary">
+                          {item.file_name}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-text-muted">
+                          {formatAudioDuration(Number(item.duration_seconds))} ·{' '}
+                          {item.sample_rate.toLocaleString()} Hz · {formatFileSize(item.file_size_bytes)}
+                        </p>
+                      </div>
+                      {linkedProject ? (
+                        <Badge variant="gold" className="shrink-0 text-[10px]">
+                          {linkedProject.title}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                          Studio Library
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-border-subtle bg-bg-surface p-2.5 font-mono text-[11px]">
+                      <div>
+                        <span className="block text-[10px] text-text-muted">Peak</span>
+                        <span className="text-text-primary">{Number(item.sample_peak_dbfs).toFixed(2)} dBFS</span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-text-muted">RMS</span>
+                        <span className="text-text-primary">{Number(item.broadband_rms_dbfs).toFixed(2)} dBFS</span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-text-muted">Crest</span>
+                        <span className="text-text-primary">{Number(item.crest_factor_db).toFixed(2)} dB</span>
+                      </div>
+                    </div>
+
+                    {item.notes && (
+                      <p className="text-xs text-text-secondary">{item.notes}</p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
+                      <span className="font-mono text-[10px] text-text-muted">
+                        {new Date(item.created_at).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {item.storage_path ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={loadingUrlId === item.id}
+                              onClick={() => handlePlaySavedAudio(item)}
+                            >
+                              <Play className="size-3.5" />
+                              Play
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={loadingUrlId === item.id}
+                              onClick={() => handleDownloadSavedAudio(item)}
+                            >
+                              <DownloadSimple className="size-3.5" />
+                              Download
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="font-mono text-[10px] text-text-muted">Metrics only</span>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Delete ${item.file_name}`}
+                          onClick={() => setPendingDeleteAnalysis(item)}
+                          className="text-text-muted hover:text-status-error"
+                        >
+                          <Trash className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+        )}
       </div>
-      <p className="mt-2 text-xs leading-relaxed text-text-secondary">{description}</p>
+
+   
+
+      {/* Save Diagnostics Dialog */}
+      <Dialog open={showSaveDialog} onOpenChange={setShowSaveDialog}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save Audio Diagnostics & File</DialogTitle>
+            <DialogDescription>
+              Upload this audio file to private storage for <strong>{studioName}</strong> alongside
+              its DSP metrics.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="mt-4 space-y-3">
+            {!studioId && (
+              <div className="rounded-lg border border-status-warning/30 bg-status-warning/10 p-3 text-xs text-status-warning">
+                No active studio found. Please join or create a studio before saving reports.
+              </div>
+            )}
+
+            <div>
+              <FieldLabel htmlFor="audio-project">Link to Project (Optional)</FieldLabel>
+              <FormSelect
+                id="audio-project"
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+              >
+                <option value="">Studio library only (not linked to client project)</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                    {p.artists?.name ? ` — ${p.artists.name}` : ''}
+                  </option>
+                ))}
+              </FormSelect>
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="audio-notes">Engineer Notes (Optional)</FieldLabel>
+              <Textarea
+                id="audio-notes"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g. Master vocal bus punch check, mix revision 2 notes..."
+                maxLength={500}
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowSaveDialog(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving || !studioId}
+            >
+              {isSaving ? 'Uploading & Saving...' : 'Confirm Save'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={pendingDeleteAnalysis !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteAnalysis(null)
+        }}
+        title={`Delete analysis "${pendingDeleteAnalysis?.file_name ?? ''}"?`}
+        description="This permanently removes the saved DSP report and its private stored audio file."
+        confirmLabel="Delete Report"
+        isPending={isDeleting}
+        onConfirm={confirmDeleteSavedAnalysis}
+      />
     </div>
   )
 }

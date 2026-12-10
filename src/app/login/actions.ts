@@ -2,6 +2,8 @@
 
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
+import { getPostAuthDestination } from '@/lib/auth/workspace-routing'
+import { resolveUserWorkspaceContext } from '@/lib/supabase/auth'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 
 export async function login(formData: FormData) {
@@ -29,8 +31,11 @@ export async function login(formData: FormData) {
     redirect(`/login?error=${encodeURIComponent(error.message)}`)
   }
 
+  const { context } = await resolveUserWorkspaceContext()
+  const destination = getPostAuthDestination(context)
+
   revalidatePath('/', 'layout')
-  redirect('/')
+  redirect(destination)
 }
 
 export async function signup(formData: FormData) {
